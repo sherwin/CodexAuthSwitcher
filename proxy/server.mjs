@@ -374,7 +374,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     throw new ProxyError('Cursor BidiAppend 请求缺少 request_id 或消息体。', 'invalid_cursor_request', 400);
                 const prompt = extractCursorChatPrompt(append.payload) ||
                     'Please answer the latest user message from Cursor Chat.';
-                const model = extractCursorChatModel(append.payload) || 'gpt-6.1-sol';
+                const model = extractCursorChatModel(append.payload) || 'gpt-6.2-sol';
                 cursorRuns.set(append.requestId, { prompt, model, at: Date.now() });
                 for (const [id, value] of cursorRuns) if (Date.now() - value.at > 10 * 60 * 1000) cursorRuns.delete(id);
                 response.writeHead(200, cursorProtoHeaders(request));
@@ -474,7 +474,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const prompt = extractedPrompt || (plainPrintable >= 0.8 && !plainInput.includes('\ufffd')
                     ? plainInput : 'Please answer the latest user message from Cursor Chat.');
                 if (!prompt) throw new ProxyError('无法从 Cursor Chat 请求中提取用户消息。', 'invalid_cursor_request', 400);
-                const model = extractCursorChatModel(input) || 'gpt-6.1-sol';
+                const model = extractCursorChatModel(input) || 'gpt-6.2-sol';
                 const localPort = server.address()?.port;
                 if (!localPort) throw new ProxyError('本地代理尚未监听端口。', 'proxy_not_ready', 503);
                 const localResult = await undiciFetch(`http://127.0.0.1:${localPort}/v1/responses`, {

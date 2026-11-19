@@ -40,7 +40,7 @@ test('installed Codex routes both built-in and historical custom providers to th
         await fs.mkdir(path.join(directory, 'archived_sessions'));
         await fs.writeFile(path.join(directory, 'archived_sessions', 'old.jsonl'),
             JSON.stringify({ type: 'session_meta', payload: { model_provider: 'custom' } }) + '\n');
-        await fs.writeFile(path.join(directory, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+        await fs.writeFile(path.join(directory, 'config.toml'), 'model = "gpt-6.2-sol"\n');
         await configure(directory, path.join(directory, 'config.toml'));
         const env = { ...process.env, CODEX_HOME: directory };
         delete env.OPENAI_API_KEY;

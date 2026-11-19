@@ -19,7 +19,7 @@ export async function webFixture({ port = 0 } = {}) {
     const stateFile = path.join(directory, 'proxy.json');
     await writeJSON(stateFile, { key: 'fixture-proxy-key', port: 0, enabled: false,
         selected_file: 'alpha.json', auth_directory: authDirectory });
-    await fs.writeFile(path.join(codexHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+    await fs.writeFile(path.join(codexHome, 'config.toml'), 'model = "gpt-6.2-sol"\n');
     await writeJSON(path.join(codexHome, 'auth.json'), record('alpha'));
     const upstream = async url => {
         if (url.includes('/wham/usage')) return Response.json({ plan_type: 'plus', rate_limit: {

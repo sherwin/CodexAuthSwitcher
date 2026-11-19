@@ -14,7 +14,7 @@ test('key mode covers active and archived provider IDs without rewriting history
     const auth = path.join(directory, 'auth.json');
     const statePath = path.join(directory, 'proxy.json');
     await writeJSON(statePath, { port: 18888, key: 'test-key', selected_file: 'a.json' });
-    const original = '# preserve comment\nmodel = "gpt-6.1-sol"\n\n[model_providers.custom]\nname = "Previous"\nbase_url = "https://example.com/v1"\nwire_api = "responses"\n\n[projects."/test"]\ntrust_level = "trusted"\n';
+    const original = '# preserve comment\nmodel = "gpt-6.2-sol"\n\n[model_providers.custom]\nname = "Previous"\nbase_url = "https://example.com/v1"\nwire_api = "responses"\n\n[projects."/test"]\ntrust_level = "trusted"\n';
     await fs.writeFile(config, original);
     const credentials = { auth_mode: 'chatgpt', tokens: { access_token: 'test-access', refresh_token: 'test-refresh' } };
     await writeJSON(auth, credentials);

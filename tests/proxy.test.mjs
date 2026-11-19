@@ -375,7 +375,7 @@ test('curl generation does not require any Codex configuration or authentication
     const command = curlCommand(state, 'not valid TOML [');
     assert.match(command, /127\.0\.0\.1:18888\/v1\/responses/);
     assert.match(command, /Bearer private-key/);
-    assert.match(curlCommand({ ...state, mode: undefined }), /gpt-6\.1-sol/);
+    assert.match(curlCommand({ ...state, mode: undefined }), /gpt-6\.2-sol/);
     assert.ok(!curlCommand(state, '', { masked: true }).includes('private-key'));
 });
 
@@ -464,7 +464,7 @@ test('generated curl calls the streaming gateway with the local key and current 
     const command = curlCommand({ ...f.state, port: f.gateway.server.address().port }, 'model = "test-model"', { stream: true });
     const { stdout } = await promisify(execFile)('/bin/sh', ['-c', command], { timeout: 10000 });
     assert.match(stdout, /PROXY_OK/);
-    assert.equal(payload.model, 'gpt-6.1-sol');
+    assert.equal(payload.model, 'gpt-6.2-sol');
     assert.equal(payload.stream, true);
     assert.equal(payload.store, false);
     assert.ok(payload.instructions);
@@ -789,7 +789,7 @@ test('generated default curl is non-streaming and returns JSON through the gatew
     const command = curlCommand({ ...f.state, port: f.gateway.server.address().port }, 'model = "test-model"');
     assert.ok(!command.includes('--no-buffer'));
     assert.match(command, /"stream":false/);
-    assert.match(command, /"model":"gpt-6\.1-sol"/);
+    assert.match(command, /"model":"gpt-6\.2-sol"/);
     const { stdout } = await promisify(execFile)('/bin/sh', ['-c', command], { timeout: 10000 });
     assert.deepEqual(JSON.parse(stdout), finalResponse);
 });
