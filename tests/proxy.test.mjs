@@ -937,3 +937,46 @@ test('missing upstream usage is marked unknown rather than inventing token count
     assert.equal(stats.totals.measured_requests, 0);
     assert.equal(stats.totals.total_tokens, 0);
 });
+
+test('CodeBuddy requires a successful probe and stays outside automatic account switching', { skip: process.platform === 'win32' }, async t => {
+    const f = await gatewayFixture(t, async () => Response.json({ choices: [{ message: { content: 'existing upstream' } }] }));
+    const cli = path.join(f.directory, 'codebuddy');
+    await fs.writeFile(cli, [
+        '#!/bin/sh',
+        'prompt=$(cat)',
+        'if [ "$prompt" != "Reply with exactly OK" ]; then exit 1; fi',
+        'printf \'%s\\n\' \'[{"type":"result","subtype":"success","result":"OK"}]\'',
+    ].join('\n'), { mode: 0o700 });
+    const previousCli = process.env.AUTH_SWITCHER_CODEBUDDY_CLI;
+    process.env.AUTH_SWITCHER_CODEBUDDY_CLI = cli;
+    t.after(() => {
+        if (previousCli === undefined) delete process.env.AUTH_SWITCHER_CODEBUDDY_CLI;
+        else process.env.AUTH_SWITCHER_CODEBUDDY_CLI = previousCli;
+    });
+    const name = 'example.codebuddy.json';
+    const config = { name, cli_path: cli, model: 'hy4flash' };
+    assert.deepEqual(await (await f.call('/admin/codebuddy', { detect: true })).json(), { ok: true, cli_path: cli });
+    assert.equal((await f.call('/admin/codebuddy', { check: true, name })).status, 404);
+    assert.equal((await f.call('/admin/codebuddy', { ...config, cli_path: '/bin/sh' })).status, 503);
+    assert.equal((await f.call('/admin/codebuddy', { ...config, test: true })).status, 200);
+    await assert.rejects(fs.access(path.join(f.auth, name)), { code: 'ENOENT' });
+    assert.equal((await f.call('/admin/codebuddy', config)).status, 200);
+    assert.equal((await f.call('/admin/codebuddy', { check: true, name })).status, 200);
+    const accounts = (await (await f.call('/admin/accounts')).json()).accounts;
+    assert.deepEqual(accounts.filter(account => account.provider === 'codebuddy-cli').map(account =>
+        [account.name, account.cli_path, account.model]), [[name, cli, 'hy4flash']]);
+    assert.equal((await (await f.call('/health')).json()).selected_file, 'a.json');
+    assert.equal((await (await f.call('/admin/priority')).json()).entries.find(entry => entry.name === name).enabled, false);
+    const input = { messages: [{ role: 'user', content: 'Reply with exactly OK' }] };
+    const existing = await f.call('/v1/chat/completions', input);
+    assert.equal((await existing.json()).choices[0].message.content, 'existing upstream');
+    assert.equal((await f.call('/admin/select', { name })).status, 200);
+    assert.equal((await (await f.call('/v1/models')).json()).data[0].id, 'hy4flash');
+    const response = await f.call('/v1/chat/completions', input);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).choices[0].message.content, 'OK');
+    const stream = await f.call('/v1/responses', { input: 'Reply with exactly OK', stream: true });
+    assert.equal(stream.status, 200);
+    assert.match(await stream.text(), /event: response\.completed/);
+    assert.equal((await f.call('/v1/responses', { input: 'test', tools: [{ type: 'function', name: 'read' }] })).status, 400);
+});

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import lockfile from 'proper-lockfile';
+import { defaultSchedulingSettings, normalizeSchedulingSettings } from './scheduler.mjs';
 
 export const provider = 'auth_switcher_local';
 export const defaultDirectory = process.env.AUTH_SWITCHER_HOME || path.join(os.homedir(),
@@ -26,6 +27,7 @@ export function normalizePrioritySettings(value) {
         disabled: Array.isArray(source.disabled) ? [...new Set(source.disabled.filter(item => typeof item === 'string'))] : [],
         include_custom: source.include_custom === true };
 }
+export { defaultSchedulingSettings, normalizeSchedulingSettings };
 
 export class ProxyError extends Error {
     constructor(message, code = 'proxy_error', status = 503) {
@@ -83,10 +85,11 @@ export async function initialize(directory, selected) {
         try { state = await readJSON(file); } catch (error) {
             if (error.code !== 'ENOENT') throw error;
             state = { key: randomBytes(32).toString('base64url'), port: 18888, lan_enabled: false, enabled: false,
-                auth_directory: defaultAuthDirectory, capacity_retry: { ...defaultCapacityRetrySettings }, priority: normalizePrioritySettings() };
+                auth_directory: defaultAuthDirectory, capacity_retry: { ...defaultCapacityRetrySettings }, priority: normalizePrioritySettings(), scheduling: { ...defaultSchedulingSettings, accounts: {} } };
         }
         state.capacity_retry = normalizeCapacityRetrySettings(state.capacity_retry);
         state.priority = normalizePrioritySettings(state.priority);
+        state.scheduling = normalizeSchedulingSettings(state.scheduling);
         await fs.mkdir(state.auth_directory, { recursive: true, mode: 0o700 });
         if (selected) {
             accountPath(state, path.basename(selected));

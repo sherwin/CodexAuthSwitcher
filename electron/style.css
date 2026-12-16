@@ -57,4 +57,59 @@ dialog{width:min(460px,calc(100vw - 32px));margin:auto;padding:0;border:1px soli
 .hour-tooltip,.statistics-heatmap-tooltip,.hour-column:hover .hour-tooltip,.hour-column:focus-visible .hour-tooltip{display:none}
 .statistics-floating-tooltip{position:fixed;z-index:100;max-width:calc(100vw - 16px);padding:9px 12px;border:1px solid #547d68;border-radius:8px;background:#15271f;color:#e3fff0;box-shadow:0 6px 20px #0006;white-space:pre-line;overflow-wrap:anywhere;font-size:11px;line-height:1.6;pointer-events:none}
 #statistics-custom-form label{display:grid;gap:6px}#statistics-custom-form input{width:100%;padding:9px;border:1px solid #35425a;border-radius:6px;background:#10151f;color:#dde6f4;font:inherit}
+.scheduling-accounts{display:grid;gap:6px;max-height:220px;overflow:auto;padding:8px;border:1px solid #29374b;border-radius:8px;background:#111a26}.scheduling-account-row{display:grid;grid-template-columns:minmax(0,1fr) 64px 76px 64px;gap:6px;align-items:center}.scheduling-account-row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.scheduling-account-row input{width:100%;padding:6px 5px;font-size:11px}
 @media(prefers-reduced-motion:reduce){.hour-meter,.statistics-heatmap-cell::before{transition:none}}
+/* Codex 模型目录：列表卡片与全字段结构化编辑表单 */
+.codex-models-panel .period-switch{margin:12px 0 4px}
+.codex-model-list{display:grid;gap:8px;margin:10px 0 12px}
+.codex-model-card{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid #2a3546;border-radius:10px;background:#111a26}
+.codex-model-card.active{border-color:#3e8674;background:#17262d}
+.codex-model-info{min-width:0;display:grid;gap:3px}
+.codex-model-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.codex-model-title strong{font-size:13px}
+.codex-model-slug{font:10px ui-monospace,SFMono-Regular,Consolas,monospace;color:#9eb0ca;background:#1b2638;padding:2px 5px;border-radius:4px}
+.codex-model-meta{margin:0;font-size:10px}
+.codex-model-description{margin:0;font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.codex-model-actions{flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.codex-model-actions button{padding:6px 9px;font-size:11px}
+.codex-model-manual{margin:8px 0 12px;align-items:center;flex-wrap:wrap}
+.codex-model-manual label{display:flex;align-items:center;gap:8px;font-size:12px;color:#aebbd0}
+.codex-model-manual input{width:min(280px,60vw);background:#10151f;color:#dde6f4;border:1px solid #35425a;border-radius:6px;padding:7px 9px;font:inherit;font-size:12px}
+.codex-model-manual[hidden],.codex-model-dialog [hidden],#codex-models-hint[hidden]{display:none!important}
+.danger-button{color:#f0a6ae;border-color:#6a3d45}
+.danger-button:hover{background:#3a2228}
+.codex-model-dialog{width:min(860px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:hidden}
+.codex-model-dialog #codex-model-form{display:flex;flex-direction:column;max-height:calc(100vh - 34px)}
+.codex-model-dialog #codex-model-template-row{align-items:center;display:flex;gap:10px;margin:12px 0 6px}
+.codex-model-dialog #codex-model-template-row select{flex:1;min-width:0;background:#10151f;color:#dde6f4;border:1px solid #35425a;border-radius:6px;padding:8px 9px;font:inherit;font-size:12px}
+.model-fields{display:grid;gap:8px;margin:12px 0;overflow:auto;padding-right:4px;min-height:60px}
+.model-fields-body{display:grid;gap:8px}
+.model-field{display:grid;gap:6px;padding:8px 10px;border:1px solid #243043;border-radius:8px;background:#111a26}
+.model-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.model-field-name{font:11px ui-monospace,SFMono-Regular,Consolas,monospace;color:#a8bfe3;word-break:break-word}
+.model-type{font-size:10px;color:#7d8ba2;flex-shrink:0}
+.model-field-body{display:grid;gap:6px;min-width:0}
+.model-field input[type=text],.model-field input[type=number],.model-field textarea,.model-field select{width:100%;background:#10151f;color:#dde6f4;border:1px solid #35425a;border-radius:6px;padding:8px 9px;font:inherit;font-size:12px}
+.model-field textarea{resize:vertical;font:11px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap}
+.model-field input[type=checkbox]{width:16px;height:16px;accent-color:#4c9be0}
+.model-field input.invalid,.model-field textarea.invalid{border-color:#c86b76}
+.model-field input[readonly]{opacity:.65;cursor:not-allowed}
+.model-null{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:10px;color:#9eb0ca}
+.model-null input{width:14px;height:14px}
+.model-null-value{font:11px ui-monospace,SFMono-Regular,Consolas,monospace;color:#8996ad}
+.model-group{border:1px solid #243043;border-radius:8px;background:#132030;min-width:0}
+.model-group>summary{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;cursor:pointer;list-style:none}
+.model-group>summary::-webkit-details-marker{display:none}
+.model-group>summary::before{content:"▸";color:#89a6c8;font-size:10px;flex-shrink:0}
+.model-group[open]>summary::before{content:"▾"}
+.model-group>summary .model-field-name{flex:1}
+.model-group-body{display:grid;gap:8px;padding:4px 10px 10px;border-top:1px solid #243043;min-width:0}
+.model-array{display:grid;gap:6px;min-width:0}
+.model-array-item{display:grid;gap:6px;padding:8px;border:1px dashed #35425a;border-radius:8px;background:#111a26;min-width:0}
+.model-array-item-head{display:flex;align-items:center;justify-content:space-between;font-size:10px;color:#8996ad}
+.model-array-item-head .text-button{padding:2px 4px;font-size:10px}
+.model-array-add{justify-self:start;padding:5px 8px;font-size:11px}
+.model-json{margin:6px 0 0;border:1px solid #243043;border-radius:8px;background:#111a26;padding:8px 10px;flex-shrink:0}
+.model-json summary{font-size:11px}
+.model-json pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#c5d4e8;margin:8px 0 0}
+@media(max-width:700px){.codex-model-card{flex-direction:column}.codex-model-actions{justify-content:flex-start}}

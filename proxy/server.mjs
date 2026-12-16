@@ -2,7 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { Readable, Transform } from 'node:stream';
@@ -12,18 +12,24 @@ import { defaultDirectory, initialize, readJSON, writeJSON, locked, accountPath,
     codexDirectory, ProxyError, normalizeCapacityRetrySettings, normalizePrioritySettings } from './storage.mjs';
 import { Credentials, upstream, isDeepSeek, deepSeekSettings, claims, responseError, syncActive } from './credentials.mjs';
 import { configure, configureCustom, configureAuthFile, unconfigure, restore, inspectConfiguration } from './config.mjs';
+import { codexModelsState, getCodexModelEntry, setCodexModel, setModelCatalogMode,
+    createCodexModel, updateCodexModel, deleteCodexModel } from './codex-models.mjs';
 import { isLoopback, isPrivateAddress, lanAddresses } from './network.mjs';
 import { collectResponse } from './responses.mjs';
 import { eventObserver } from './sse.mjs';
 import { TokenStatistics, usageAccount, normalizedUsage } from './statistics.mjs';
 import { querySubscription } from './subscription.mjs';
 import { createRequestLog } from './request-log.mjs';
+import { AccountScheduler, normalizeSchedulingSettings, retryAfterMs } from './scheduler.mjs';
 import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse,
     encodeAvailableModelsResponse, connectEnvelope, cursorPrompt, extractCursorChatPrompt, extractCursorChatModel,
     encodeStreamChatResponse, encodeCursorGetEmailResponse, encodeCursorSessionTokenResponse,
     encodeCursorBoolResponse, decodeCursorBidiAppend, decodeCursorRunSseRequest,
     encodeCursorAgentText, encodeCursorAgentTurnEnded } from './cursor-connect.mjs';
 
+import { codeBuddyPrompt, codeBuddySettings, findCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
+
+const codeBuddySuffix = '.codebuddy.json';
 const maxBody = 32 * 1024 * 1024;
 const retryableAuthCodes = new Set(['token_expired', 'invalid_token', 'token_invalidated',
     'invalid_grant', 'refresh_token_reused', 'refresh_token_expired', 'refresh_token_invalidated']);
@@ -41,6 +47,15 @@ async function quotaExhausted(response) {
     } catch { return false; }
 }
 async function waitRetry(settings) { await new Promise(resolve => setTimeout(resolve, Math.round((settings.min_seconds + Math.random() * (settings.max_seconds - settings.min_seconds)) * 1000))); }
+async function waitWithSignal(milliseconds, signal) {
+    if (signal?.aborted) throw signal.reason || new Error('Request aborted.');
+    await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => { settled = true; signal?.removeEventListener('abort', abort); resolve(); }, milliseconds);
+        const abort = () => { if (settled) return; settled = true; clearTimeout(timer); reject(signal.reason || new Error('Request aborted.')); };
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
 async function bufferStream(body) {
     const chunks = []; let size = 0;
     for await (const chunk of Readable.fromWeb(body)) { size += chunk.length; if (size > maxBody) throw new ProxyError('Response body too large.', 'response_too_large', 502); chunks.push(chunk); }
@@ -159,6 +174,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
     let configurationGeneration = 0;
     const notified = new Map();
     const recentErrors = new Map();
+    const scheduler = new AccountScheduler();
     // Modern Cursor keeps request metadata in BidiAppend and consumes the
     // generated answer through a later RunSSE call with the same request id.
     // The entry is deliberately short-lived and local to this gateway process.
@@ -190,7 +206,12 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             .filter(entry => entry.isFile() && entry.name.endsWith('.json')).map(entry => entry.name);
         const priority = normalizePrioritySettings(state.priority);
         const order = [...priority.order.filter(name => files.includes(name)), ...files.filter(name => !priority.order.includes(name)).sort()];
-        const entries = order.map(name => ({ name, enabled: !priority.disabled.includes(name), active: name === state.selected_file }));
+        const entries = await Promise.all(order.map(async name => {
+            const manual = name.endsWith(codeBuddySuffix) &&
+                isCodeBuddy(await readJSON(accountPath(state, name)).catch(() => null));
+            return { name, enabled: !manual && !priority.disabled.includes(name), active: name === state.selected_file,
+                ...(manual ? { manual } : {}) };
+        }));
         if (priority.include_custom && state.custom_base_url) entries.push({ name: '__custom__', label: `局域网 ${state.custom_base_url}`, enabled: !priority.disabled.includes('__custom__'), active: state.mode === 'custom' });
         return entries;
     }
@@ -243,6 +264,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
         let requestBody;
         let requestErrorCode;
         let requestErrorMessage;
+        let schedulerLease;
+        let scheduleInput;
         let requestModel;
         let attemptErrors = [];
         let attemptCount = 0;
@@ -507,7 +530,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const verified = state.mode === 'key' && configuration.matches &&
                     codexConnection?.fingerprint === configuration.fingerprint;
                 sendJSON(response, 200, { service: provider, selected_file: state.selected_file || null,
-                    selected_provider: isDeepSeek(selected) ? 'deepseek' : 'openai',
+                    selected_provider: isCodeBuddy(selected) ? 'codebuddy-cli' : isDeepSeek(selected) ? 'deepseek' : 'openai',
                     enabled: state.enabled, mode: state.mode || (state.enabled ? 'key' : 'unconfigured'),
                     proxy_running: true, codex_mode: state.mode || (state.enabled ? 'key' : 'unconfigured'),
                     restore_available: Boolean(state.config_backup && state.config_path && state.installed_config_hash),
@@ -515,6 +538,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     custom_base_url: state.mode === 'custom' ? state.custom_base_url : null,
                     capacity_retry: normalizeCapacityRetrySettings(state.capacity_retry),
                     priority: normalizePrioritySettings(state.priority),
+                    scheduling: normalizeSchedulingSettings(state.scheduling),
                     codex_connection: { status: state.mode !== 'key' ? 'not_managed' :
                         !configuration.matches ? 'config_mismatch' : verified ? 'verified' : 'pending',
                         config_matches: configuration.matches, provider: configuration.provider || null,
@@ -534,8 +558,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         try { base = deepSeekSettings(record).base_url; } catch { base = null; }
                     }
                     accounts.push({ name: entry.name, modifiedAt: stat.mtime.toISOString(),
-                        provider: isDeepSeek(record) ? 'deepseek' : 'openai',
+                        provider: isCodeBuddy(record) ? 'codebuddy-cli' : isDeepSeek(record) ? 'deepseek' : 'openai',
                         ...(isDeepSeek(record) ? { base_url: base, fixed_model: deepSeekSettings(record).fixed_model || null } : {}),
+                        ...(isCodeBuddy(record) ? { cli_path: record.cli_path, model: record.model } : {}),
                         tokenExpiresAt: claims(record.tokens?.access_token || '').exp || null,
                         active: entry.name === state.selected_file });
                 }
@@ -570,11 +595,14 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 sendJSON(response, 200, item); return;
             }
             if (url.pathname === '/admin/settings' && request.method === 'GET') {
-                sendJSON(response, 200, { capacity_retry: normalizeCapacityRetrySettings(state.capacity_retry) }); return;
+                sendJSON(response, 200, { capacity_retry: normalizeCapacityRetrySettings(state.capacity_retry), scheduling: normalizeSchedulingSettings(state.scheduling) }); return;
             }
             if (url.pathname === '/admin/config-test' && request.method === 'GET') {
                 const result = await inspectConfiguration(state, path.join(codexHome, 'config.toml'));
                 sendJSON(response, 200, { ok: result.matches, config: result }); return;
+            }
+            if (url.pathname === '/admin/codex-models' && request.method === 'GET') {
+                sendJSON(response, 200, await codexModelsState({ codexHome })); return;
             }
             if (url.pathname === '/admin/priority' && request.method === 'GET') {
                 const entries = await priorityEntries(state);
@@ -592,13 +620,63 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 }
                 if (url.pathname === '/admin/settings') {
                     const capacityRetry = normalizeCapacityRetrySettings(input.capacity_retry);
-                    await locked(path.join(directory, 'state.mutex'), async () => { const latest = await readJSON(statePath); latest.capacity_retry = capacityRetry; await writeJSON(statePath, latest); initial.capacity_retry = capacityRetry; });
-                    sendJSON(response, 200, { ok: true, capacity_retry: capacityRetry }); return;
+                    const scheduling = normalizeSchedulingSettings(input.scheduling === undefined ? state.scheduling : input.scheduling);
+                    await locked(path.join(directory, 'state.mutex'), async () => {
+                        const latest = await readJSON(statePath);
+                        latest.capacity_retry = capacityRetry;
+                        latest.scheduling = scheduling;
+                        await writeJSON(statePath, latest);
+                        initial.capacity_retry = capacityRetry;
+                        initial.scheduling = scheduling;
+                    });
+                    sendJSON(response, 200, { ok: true, capacity_retry: capacityRetry, scheduling }); return;
                 }
                 if (url.pathname === '/admin/priority') {
                     const priority = normalizePrioritySettings(input.priority);
                     await locked(path.join(directory, 'state.mutex'), async () => { const latest = await readJSON(statePath); latest.priority = priority; await writeJSON(statePath, latest); });
                     sendJSON(response, 200, { ok: true, priority }); return;
+                }
+                if (url.pathname === '/admin/codebuddy') {
+                    if (input.detect === true) {
+                        const cli_path = await findCodeBuddy(codeBuddySettings({}));
+                        sendJSON(response, 200, { ok: true, cli_path });
+                        return;
+                    }
+                    if (typeof name !== 'string' || !name.endsWith(codeBuddySuffix) || name === codeBuddySuffix)
+                        throw new ProxyError('CodeBuddy 配置无效。', 'invalid_codebuddy_config', 400);
+                    const file = accountPath(state, name);
+                    if (input.check === true) {
+                        const record = await readJSON(file).catch(error => {
+                            if (error.code !== 'ENOENT') throw error;
+                            return null;
+                        });
+                        if (!isCodeBuddy(record))
+                            throw new ProxyError('CodeBuddy 配置无效。', 'invalid_codebuddy_config', 404);
+                        await testCodeBuddy(codeBuddySettings(record));
+                        sendJSON(response, 200, { ok: true });
+                        return;
+                    }
+                    const settings = codeBuddySettings(input);
+                    await testCodeBuddy(settings);
+                    if (input.test !== true) {
+                        await locked(path.join(directory, 'state.mutex'), async () => {
+                            const latest = await readJSON(statePath);
+                            if (latest.auth_directory !== state.auth_directory)
+                                throw new ProxyError('账号配置已变化，请重新切换。', 'account_changed', 409);
+                            const previous = await fs.lstat(file).catch(error => {
+                                if (error.code !== 'ENOENT') throw error;
+                                return null;
+                            });
+                            if (input.edit === true) {
+                                if (!previous?.isFile() || !isCodeBuddy(await readJSON(file)))
+                                    throw new ProxyError('CodeBuddy 配置无效。', 'invalid_codebuddy_config', 409);
+                            } else if (previous)
+                                throw new ProxyError('同名账号已存在，请换一个名称。', 'account_exists', 409);
+                            await writeJSON(file, settings);
+                        });
+                    }
+                    sendJSON(response, 200, { ok: true, name });
+                    return;
                 }
                 if (url.pathname === '/admin/deepseek') {
                     await locked(path.join(directory, 'state.mutex'), async () => {
@@ -635,7 +713,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     sendJSON(response, 200, { ok: true, base_url: settings.base_url }); return;
                 }
                 if (url.pathname === '/admin/select') {
-                    const selected = await selectedRecord(name);
+                    const stored = typeof name === 'string' && name.endsWith(codeBuddySuffix)
+                        ? await readJSON(accountPath(state, name)).catch(() => null) : null;
+                    const selected = isCodeBuddy(stored) ? stored : await selectedRecord(name);
                     // Validate account access before committing the global route.
                     if (isDeepSeek(selected)) {
                         const target = upstream(selected, 'models');
@@ -643,10 +723,11 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                             redirect: 'manual', signal: AbortSignal.timeout(20000) });
                         if (!check.ok) throw await responseError(check);
                         await check.body?.cancel();
-                    } else await usage(name);
+                    } else if (isCodeBuddy(selected)) await testCodeBuddy(codeBuddySettings(selected));
+                    else await usage(name);
                     await locked(path.join(directory, 'state.mutex'), async () => {
                         const latest = await readJSON(statePath);
-                        if (isDeepSeek(selected)) {
+                        if (isDeepSeek(selected) || isCodeBuddy(selected)) {
                             const current = await readJSON(accountPath(latest, name));
                             if (latest.auth_directory !== state.auth_directory || JSON.stringify(current) !== JSON.stringify(selected))
                                 throw new ProxyError('账号配置已变化，请重新切换。', 'account_changed', 409);
@@ -693,6 +774,21 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     sendJSON(response, 200, { ok: true });
                     return;
                 }
+                if (url.pathname === '/admin/codex-models') {
+                    const options = { directory, codexHome };
+                    if (input.action === 'switch-model') await setCodexModel(options, input.model);
+                    else if (input.action === 'set-mode') await setModelCatalogMode(options, input.mode);
+                    else if (input.action === 'create-model') await createCodexModel(options, input.entry);
+                    else if (input.action === 'update-model') await updateCodexModel(options, input.slug, input.entry);
+                    else if (input.action === 'delete-model') await deleteCodexModel(options, input.slug);
+                    else if (input.action === 'entry') {
+                        const entry = await getCodexModelEntry(options, input.source, input.slug);
+                        sendJSON(response, 200, { ok: true, entry });
+                        return;
+                    } else throw new ProxyError('不支持的模型操作。', 'invalid_action', 400);
+                    sendJSON(response, 200, { ok: true, ...(await codexModelsState(options)) });
+                    return;
+                }
             }
             const routes = { '/v1/responses': ['POST', 'responses'],
                 '/v1/chat/completions': ['POST', 'chat/completions'],
@@ -703,34 +799,128 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             shouldRecord = route[1] !== 'models';
             name = state.selected_file;
             let file = accountPath(state, name);
+            const stored = name.endsWith(codeBuddySuffix) ? await readJSON(file).catch(() => null) : null;
+            if (isCodeBuddy(stored)) {
+                const settings = codeBuddySettings(stored);
+                requestModel = settings.model;
+                if (route[1] === 'models') {
+                    sendJSON(response, 200, { object: 'list', data: [{ id: settings.model, object: 'model', owned_by: 'codebuddy' }] });
+                    return;
+                }
+                if (route[1] === 'responses/compact')
+                    throw new ProxyError('CodeBuddy CLI 仅支持无工具的文本请求。', 'codebuddy_text_only', 400);
+                requestBody = await bodyJSON(request);
+                const chat = route[1] === 'chat/completions';
+                if (requestBody.stream != null && typeof requestBody.stream !== 'boolean')
+                    throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
+                const prompt = codeBuddyPrompt(requestBody, chat);
+                controller = new AbortController();
+                controllers.add(controller);
+                response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+                if (response.destroyed) controller.abort();
+                metrics.in_flight++;
+                active = true;
+                pendingRequest = new Promise(resolve => { finishRequest = resolve; });
+                pendingRequests.add(pendingRequest);
+                const reply = await runCodeBuddy(settings, prompt, controller.signal);
+                const id = (chat ? 'chatcmpl_' : 'resp_') + randomUUID();
+                const created = Math.floor(Date.now() / 1000);
+                const message = { id: 'msg_' + randomUUID(), type: 'message', role: 'assistant', status: 'completed',
+                    content: [{ type: 'output_text', text: reply, annotations: [] }] };
+                const completed = chat
+                    ? { id, object: 'chat.completion', created, model: settings.model,
+                        choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }
+                    : { id, object: 'response', created_at: created, model: settings.model, status: 'completed', output: [message] };
+                if (!requestBody.stream) sendJSON(response, 200, completed);
+                else {
+                    response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+                    if (chat) {
+                        const chunk = (delta, finish_reason) => 'data: ' + JSON.stringify({ id, object: 'chat.completion.chunk',
+                            created, model: settings.model, choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+                        response.write(chunk({ role: 'assistant', content: reply }, null));
+                        response.end(chunk({}, 'stop') + 'data: [DONE]\n\n');
+                    } else {
+                        let sequence_number = 0;
+                        const event = (type, data) => response.write('event: ' + type + '\ndata: ' +
+                            JSON.stringify({ type, sequence_number: sequence_number++, ...data }) + '\n\n');
+                        event('response.created', { response: { ...completed, status: 'in_progress', output: [] } });
+                        event('response.output_item.added', { output_index: 0, item: { ...message, status: 'in_progress', content: [] } });
+                        event('response.content_part.added', { output_index: 0, item_id: message.id, content_index: 0,
+                            part: { type: 'output_text', text: '', annotations: [] } });
+                        event('response.output_text.delta', { output_index: 0, item_id: message.id, content_index: 0, delta: reply });
+                        event('response.output_text.done', { output_index: 0, item_id: message.id, content_index: 0, text: reply });
+                        event('response.content_part.done', { output_index: 0, item_id: message.id, content_index: 0, part: message.content[0] });
+                        event('response.output_item.done', { output_index: 0, item: message });
+                        event('response.completed', { response: completed });
+                        response.end();
+                    }
+                }
+                metrics.last_account = name;
+                metrics.completed_requests++;
+                return;
+            }
             const queue = (await priorityEntries(state)).filter(item => item.enabled).map(item => item.name);
-            let queueIndex = queue.indexOf(name);
-            const triedAccounts = new Set([name]);
+            // 每轮重试都从第一个启用的优先级账号开始；手动选中的排除账号保留为最后兜底。
+            const accountOrder = normalizePrioritySettings(state.priority).enabled
+                ? (queue.includes(name) ? queue : [name, ...queue]) : [name];
+            const triedAccounts = new Set();
             let record;
-            async function switchQueuedAccount() {
-                if (!normalizePrioritySettings(state.priority).enabled || !queue.length) return false;
-                for (let count = 0; count < queue.length; count++) {
-                    queueIndex = (queueIndex + 1) % queue.length;
-                    const next = queue[queueIndex];
-                    if (triedAccounts.has(next)) continue;
-                    triedAccounts.add(next);
+            async function switchQueuedAccount({ allowKeepAlive = false } = {}) {
+                if (!accountOrder.length) return false;
+                const scheduling = normalizeSchedulingSettings(state.scheduling);
+                while (true) {
+                    const candidates = accountOrder;
+                    if (!scheduleInput) {
+                        const next = candidates.find(candidate => !triedAccounts.has(candidate));
+                        if (!next) return false;
+                        triedAccounts.add(next);
+                        try {
+                            const nextFile = next === '__custom__' ? file : accountPath(state, next);
+                            record = next === '__custom__'
+                                ? { provider: 'custom', base_url: state.custom_base_url,
+                                    api_key: (await readJSON(path.join(codexHome, 'auth.json'))).OPENAI_API_KEY }
+                                : await credentials.get(nextFile);
+                            name = next; file = nextFile;
+                            return true;
+                        } catch (error) {
+                            attemptErrors.push({ attempt: attemptCount, account: next, status: error.status || 401,
+                                code: error.code || 'account_unavailable', message: error.message || 'Account unavailable.' });
+                        }
+                        continue;
+                    }
+                    const lease = await scheduler.acquire(candidates, scheduleInput, scheduling, triedAccounts,
+                        controller?.signal, { ordered: true });
+                    if (!lease) {
+                        if (!allowKeepAlive || !scheduling.keep_alive) return false;
+                        triedAccounts.clear();
+                        await waitWithSignal(scheduling.keep_alive_wait_ms, controller?.signal);
+                        continue;
+                    }
+                    const next = lease.name;
                     try {
                         const nextFile = next === '__custom__' ? file : accountPath(state, next);
                         const nextRecord = next === '__custom__'
                             ? { provider: 'custom', base_url: state.custom_base_url,
                                 api_key: (await readJSON(path.join(codexHome, 'auth.json'))).OPENAI_API_KEY }
                             : await credentials.get(nextFile);
+                        triedAccounts.add(next);
+                        schedulerLease?.release(tokenUsage?.total_tokens);
+                        schedulerLease = lease;
                         name = next;
                         file = nextFile;
                         record = nextRecord;
+                        scheduler.register(name, usageAccount(name, record).id);
                         if (name !== '__custom__') await locked(path.join(directory, 'state.mutex'), async () => { const latest = await readJSON(statePath); latest.selected_file = name; await writeJSON(statePath, latest); });
                         return true;
                     } catch (error) {
+                        lease.release(undefined, false);
+                        triedAccounts.add(next);
                         attemptErrors.push({ attempt: attemptCount, account: next,
                             status: error.status || 401, code: error.code || 'account_unavailable',
                             message: error.message || 'Account unavailable.' });
                     }
                 }
+                /* c8 ignore next */
                 return false;
             }
             try {
@@ -748,6 +938,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             if (request.method === 'POST') {
                 const input = await bodyJSON(request);
                 requestBody = input;
+                scheduleInput = input;
                 requestModel = typeof input.model === 'string' ? input.model : null;
                 const selectedUpstream = upstream(record, route[1]);
                 if (selectedUpstream.fixed_model) {
@@ -781,6 +972,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 }
                 body = JSON.stringify(input);
             }
+            if (request.method === 'POST') {
+                if (!(await switchQueuedAccount())) throw new ProxyError('所有代理出口账号都达到调度阈值或处于冷却状态，请稍后重试。', 'all_accounts_rate_limited', 429);
+            }
             controller = new AbortController();
             controllers.add(controller);
             if (request.method === 'POST') statisticsAccount = usageAccount(name, record);
@@ -794,7 +988,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             let result;
             let capacityRetries = 0;
             const capacityRetry = normalizeCapacityRetrySettings(state.capacity_retry);
-            for (let attempt = 0; attempt < 2 + capacityRetry.max_retries; attempt++) {
+            for (let attempt = 0; normalizeSchedulingSettings(state.scheduling).keep_alive || attempt < 2 + capacityRetry.max_retries; attempt++) {
                 const target = upstream(record, route[1]);
                 if (!target.token) throw new ProxyError('Account has no usable token.', 'login_required', 401);
                 const headers = { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json',
@@ -820,7 +1014,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         attempt--;
                         continue;
                     }
-                    if (await switchQueuedAccount()) {
+                    if (await switchQueuedAccount({ allowKeepAlive: true })) {
                         statisticsAccount = usageAccount(name, record);
                         capacityRetries = 0;
                         attempt = -1;
@@ -850,8 +1044,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 }
                 const errorKey = `${name}`;
                 if (!result.ok) { const previous = recentErrors.get(errorKey); const now = Date.now(); const count = previous && now - previous.at < 60000 ? previous.count + 1 : 1; recentErrors.set(errorKey, { count, at: now }); } else recentErrors.delete(errorKey);
+                if (!result.ok && result.status === 429) scheduler.rateLimited(name, retryAfterMs(result));
                 const exhausted = !result.ok && (await quotaExhausted(result) || recentErrors.get(errorKey)?.count >= normalizePrioritySettings(state.priority).max_errors || await transientResponse(result));
-                if (exhausted && await switchQueuedAccount()) { statisticsAccount = usageAccount(name, record); capacityRetries = 0; attempt = -1; continue; }
+                if (exhausted && await switchQueuedAccount({ allowKeepAlive: true })) { statisticsAccount = usageAccount(name, record); capacityRetries = 0; attempt = -1; continue; }
                 if (result.status !== 401 || attempt !== 0 || record.OPENAI_API_KEY || isDeepSeek(record)) break;
                 const error = await responseError(result);
                 if (!retryableAuthCodes.has(error.code)) throw error;
@@ -866,7 +1061,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         status: refreshError.status || 401,
                         code: refreshError.code || 'token_refresh_failed',
                         message: refreshError.message || 'Token refresh failed.' });
-                    if (await switchQueuedAccount()) {
+                    if (await switchQueuedAccount({ allowKeepAlive: true })) {
                         statisticsAccount = usageAccount(name, record);
                         capacityRetries = 0;
                         attempt = -1;
@@ -941,6 +1136,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     message: error instanceof ProxyError ? error.message : 'The upstream connection failed.' } });
             } else response.destroy();
         } finally {
+            schedulerLease?.release(tokenUsage?.total_tokens);
             if (shouldRecord) {
                 try { await requestLog.record({ startedAt: requestStartedAt.toISOString(), finishedAt: new Date().toISOString(), method: request.method,
                     path: request.url, account: name, status: response.statusCode || null, success: (response.statusCode || 500) < 400,

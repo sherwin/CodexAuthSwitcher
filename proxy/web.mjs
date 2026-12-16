@@ -16,13 +16,14 @@ const loginFile = new URL('./web-login.html', import.meta.url);
 const routes = new Map([
     ['GET /api/accounts', '/admin/accounts'], ['GET /api/status', '/health'],
     ['POST /api/usage', '/admin/usage'], ['POST /api/select', '/admin/select'],
-    ['POST /api/deepseek', '/admin/deepseek'],
+    ['POST /api/deepseek', '/admin/deepseek'], ['POST /api/codebuddy', '/admin/codebuddy'],
     ['POST /api/auth-file', '/admin/auth-file'], ['POST /api/configure', '/admin/configure'],
     ['GET /api/statistics', '/admin/statistics'], ['POST /api/unconfigure', '/admin/unconfigure'],
     ['GET /api/requestLogs', '/admin/request-logs'], ['POST /api/requestLogs', '/admin/request-logs'],
     ['GET /api/settings', '/admin/settings'], ['POST /api/settings', '/admin/settings'],
     ['GET /api/priority', '/admin/priority'], ['POST /api/priority', '/admin/priority'],
     ['POST /api/custom', '/admin/custom'],
+    ['GET /api/codex-models', '/admin/codex-models'], ['POST /api/codex-models', '/admin/codex-models'],
 ]);
 async function body(req) {
     const parts = []; let size = 0;
@@ -108,7 +109,8 @@ export async function createWeb({ directory = defaultDirectory, password, host =
             const data = req.method === 'POST' ? await body(req) : undefined;
             send(200, await call(route + (requestUrl.pathname === '/api/statistics' ? requestUrl.search : ''), data));
         } catch (error) {
-            send(error.status || 400, { error: error instanceof ProxyError ? error.message : error.code || 'operation_failed' });
+            send(error.status || 400, { error: error instanceof ProxyError ? error.message : error.code || 'operation_failed',
+                ...(error instanceof ProxyError && error.code ? { code: error.code } : {}) });
         }
     });
     server.requestTimeout = 65000; server.headersTimeout = 10000;

@@ -1,6 +1,25 @@
 (() => {
     const translations = {
-        'Token 用量': 'Token usage', 'Token 用量图表': 'Token usage chart', '每分钟 Token': 'Tokens per minute',
+        '添加 CodeBuddy CLI': 'Add CodeBuddy CLI', '编辑 CodeBuddy CLI': 'Edit CodeBuddy CLI',
+        '导入连接 JSON': 'Import connection JSON', '模型': 'Model', 'CLI 路径（可选）': 'CLI path (optional)',
+        '在代理所在机器的终端运行 CodeBuddy CLI 并登录。点击「检测 CLI 安装」查找 CLI。也可以通过服务环境变量 AUTH_SWITCHER_CODEBUDDY_CLI 指定路径。': 'Sign in from a terminal on the proxy host. Select Detect CLI installation to find it. You can also set a path using AUTH_SWITCHER_CODEBUDDY_CLI in the service environment.',
+        '检测 CLI 安装': 'Detect CLI installation', '检测连接': 'Check connection',
+        '正在检测 CodeBuddy CLI…': 'Detecting CodeBuddy CLI…',
+        '已找到 CodeBuddy CLI，可以测试连接。': 'Found CodeBuddy CLI. You can now test the connection.',
+        '测试连接': 'Test connection', '测试并保存': 'Test and save',
+        '正在测试 CodeBuddy CLI…': 'Testing CodeBuddy CLI…', 'CodeBuddy CLI 连接成功。': 'CodeBuddy CLI connected.',
+        'CodeBuddy CLI 配置已保存。': 'CodeBuddy CLI configuration saved.',
+        '请选择有效的 CodeBuddy 连接 JSON。': 'Choose a valid CodeBuddy connection JSON file.',
+        'CodeBuddy 配置无效。': 'Invalid CodeBuddy configuration.',
+        '找不到已配置的 CodeBuddy CLI。': 'The configured CodeBuddy CLI executable was not found.',
+        '请先在本机登录 CodeBuddy CLI。': 'Sign in to CodeBuddy CLI on the proxy host.',
+        'CodeBuddy CLI 未返回有效的模型结果。': 'CodeBuddy CLI did not return a valid model response.',
+        'CodeBuddy CLI 连通性测试超时。': 'The CodeBuddy CLI connection test timed out.',
+        'CodeBuddy CLI 连通性测试未返回 OK。': 'The CodeBuddy CLI connection test did not return OK.',
+        'CodeBuddy CLI 仅支持无工具的文本请求。': 'CodeBuddy CLI supports text requests without tools.',
+        'CodeBuddy 文本为空或超出大小限制。': 'The CodeBuddy prompt is empty or exceeds the size limit.',
+
+        'Token 用量': 'Token usage', 'Token 用量图表': 'Token usage chart', '每分钟 Token': 'Tokens per minute', '智能调度': 'Smart scheduling', '开启智能调度': 'Enable smart scheduling', '保活：整轮失败后持续重试': 'Keep alive: retry continuously after a full round fails', '代理出口账号': 'Proxy accounts', '并发': 'Concurrency', '重试和智能调度设置已保存。': 'Retry and smart scheduling settings saved.', '每个代理出口账号独立统计；0 表示不设置该项限制。达到限制的 80% 后会优先选择其他账号。': 'Each proxy account is tracked independently; 0 means no limit for that field. Other accounts are preferred after 80% usage.', '所有代理出口账号都达到调度阈值或处于冷却状态，请稍后重试。': 'All proxy accounts are at the scheduling threshold or cooling down. Try again later.',
         '自定义时间范围': 'Custom time range', '开始时间': 'Start time', '结束时间': 'End time', '应用': 'Apply',
         '北京时间 · 数据保存在本机': 'Beijing time · data saved locally',
         '正在加载统计…': 'Loading statistics…',
@@ -116,6 +135,72 @@
         '已设为空；Codex 现有配置和授权未改写，本地代理继续运行。': 'Set to none; existing Codex configuration and auth were not changed, and the local proxy continues running.',
         '已将该 API 账号应用为 Codex 直连地址，请重启 Codex。': 'Applied this API account as the direct Codex URL. Restart Codex.', '保存失败：': 'Save failed: ',
         '登录已过期': 'Session expired', '已知用量': 'Known usage', '查询额度中…': 'Checking usage…',
+        // Codex 模型目录界面
+        'Codex 模型': 'Codex models', '新增模型': 'Add model',
+        '切换 Codex 当前使用的模型与模型列表选项；修改后需重启 Codex 或新建会话生效。': 'Switch the current Codex model and model catalog options; restart Codex or start a new session after changes.',
+        '自定义模型目录': 'Custom model catalog', '自动（Codex 内置）': 'Auto (Codex built-in)',
+        '读取模型配置…': 'Loading model configuration…', '模型名称': 'Model name',
+        '例如：gpt-6.2-sol': 'Example: gpt-6.2-sol', '例如：deepseek-flash': 'Example: deepseek-flash',
+        '设为当前模型': 'Set as current model', '当前模型': 'Current model', '未设置': 'Not set',
+        '修改模型配置后需重启 Codex 或新建会话生效；删除当前使用的模型前请先切换其他模型。': 'Restart Codex or start a new session after changing model settings; switch to another model before deleting the current one.',
+        '模板来源': 'Template source',
+        '新增模型会复制所选条目作为骨架并保留全部字段，可在下方逐项修改。': 'A new model copies the selected entry as a skeleton and keeps all fields; edit them below.',
+        '只读 JSON 预览': 'Read-only JSON preview', '保存模型': 'Save model', '编辑模型': 'Edit model',
+        '读取模型模板…': 'Loading model template…', '读取模型条目…': 'Loading model entry…',
+        '当前模型：': 'Current model: ', '个模型': 'model(s)', '自动模式（Codex 内置清单）': 'Auto mode (Codex built-in catalog)',
+        'Codex 内置模型（自动获取）': 'Codex built-in models (auto)', '当前模型目录': 'Current catalog',
+        '数组': 'Array', '对象': 'Object', '字符串': 'String', '数字': 'Number', '布尔值': 'Boolean', '值': 'Value',
+        '移除': 'Remove', '空数组': 'Empty array', '添加一项': 'Add item', '空对象': 'Empty object', '每行一项': 'One item per line',
+        '字段类型：': 'Field type: ', '请输入有效数字。': 'Enter a valid number.',
+        '读取模型配置失败：': 'Failed to load model configuration: ',
+        '未找到 Codex CLI，无法自动读取内置模型清单；可手动输入模型名称。': 'Codex CLI was not found, so the built-in model catalog cannot be loaded automatically; enter a model name manually.',
+        'Codex CLI 返回的内置模型清单为空；可手动输入模型名称。': 'Codex CLI returned an empty built-in model catalog; enter a model name manually.',
+        '读取 Codex 内置模型清单失败：': 'Failed to read the Codex built-in model catalog: ', '未知错误': 'Unknown error',
+        '未找到 Codex config.toml，请先应用 Codex 连接模式。': 'Codex config.toml was not found. Apply a Codex connection mode first.',
+        '未找到 Codex config.toml，请先在「Codex 连接配置」应用 Key 或授权文件模式。': 'Codex config.toml was not found. Apply key or auth-file mode in Codex connection configuration first.',
+        '自动模式让 Codex 使用自身内置模型清单，不写入 model_catalog_json；DeepSeek 等需要声明 tool_mode 的账号请切换为自定义模型目录。': 'Auto mode lets Codex use its built-in model catalog without writing model_catalog_json. Accounts such as DeepSeek that require tool_mode should switch to a custom model catalog.',
+        '自定义模型目录文件不存在，新增模型时会创建：': 'The custom model catalog file does not exist; it will be created when you add a model: ',
+        '模型目录 JSON 语法无效，无法读取或修改，请手动修复：': 'The model catalog JSON is invalid and cannot be read or modified. Fix it manually: ',
+        '模型目录结构无效（需要包含 models 数组），请手动修复：': 'The model catalog structure is invalid (it must contain a models array). Fix it manually: ',
+        '模型目录为空：Codex 至少需要 1 个模型，请新增模型或切换为自动模式。': 'The model catalog is empty: Codex requires at least one model. Add a model or switch to auto mode.',
+        '无法自动获取 Codex 内置模型清单；可在下方手动输入模型名称。': 'Unable to load the Codex built-in model catalog automatically; enter a model name below.',
+        '读取 Codex 模型配置…': 'Loading Codex model configuration…', '模型目录为空，请点击「新增模型」。': 'The model catalog is empty. Select Add model.',
+        '暂无可显示的模型。': 'No models to display.', '没有可用的内置模型。': 'No built-in models are available.',
+        '上下文': 'Context', '默认推理': 'Default reasoning', '优先级': 'Priority', '支持 API': 'API supported', '隐藏': 'Hidden',
+        '编辑': 'Edit', '删除': 'Delete',
+        '该模型是当前使用的模型，删除后请切换其他模型，否则 Codex 可能无法启动。': 'This is the current model. Switch to another model after deleting it; otherwise Codex may fail to start.',
+        '切换为自动模式会从 config.toml 移除 model_catalog_json，Codex 将使用内置模型清单；自定义模型目录文件会保留但不再生效。继续？': 'Switching to auto mode removes model_catalog_json from config.toml and makes Codex use its built-in catalog; the custom catalog file is kept but no longer used. Continue?',
+        '已将模型列表切换为自动模式，请重启 Codex 或新建会话生效。': 'Model list switched to auto mode. Restart Codex or start a new session to apply.',
+        '已将模型列表切换为自定义模型目录，请重启 Codex 或新建会话生效。': 'Model list switched to the custom catalog. Restart Codex or start a new session to apply.',
+        '请先切换为自定义模型目录，再新增或编辑模型。': 'Switch to a custom model catalog before adding or editing models.',
+        '没有可用的模型模板：需要可用的 Codex CLI 或有效的模型目录。': 'No model templates are available: a working Codex CLI or a valid model catalog is required.',
+        '请输入模型名称。': 'Enter a model name.',
+        // 后端模型目录校验信息
+        '模型 slug 无效：只能包含字母、数字及 . _ - : @ / +，且不能有空格。': 'Invalid model slug: use only letters, digits, and . _ - : @ / + with no spaces.',
+        '模型条目必须是 JSON 对象。': 'The model entry must be a JSON object.',
+        '模型条目包含不允许的键名。': 'The model entry contains a disallowed key name.',
+        '模型必须填写 display_name。': 'The model must include display_name.',
+        'display_name 过长（最多 200 字符）。': 'display_name is too long (maximum 200 characters).',
+        '字段 supported_reasoning_levels 必须是数组。': 'Field supported_reasoning_levels must be an array.',
+        'supported_reasoning_levels 的每一项必须是对象。': 'Each supported_reasoning_levels item must be an object.',
+        '字段 service_tiers 必须是数组。': 'Field service_tiers must be an array.',
+        'service_tiers 的每一项必须是对象。': 'Each service_tiers item must be an object.',
+        '字段 truncation_policy.mode 必须是字符串。': 'Field truncation_policy.mode must be a string.',
+        '字段 truncation_policy.limit 必须是有限数字。': 'Field truncation_policy.limit must be a finite number.',
+        'config.toml 语法无效，无法读取或修改模型配置。': 'config.toml has invalid syntax; the model configuration cannot be read or modified.',
+        '模型目录 JSON 语法无效，未做修改。': 'The model catalog JSON is invalid; no changes were made.',
+        '模型目录缺少 models 数组，未做修改。': 'The model catalog is missing the models array; no changes were made.',
+        '模型目录包含无效条目，请先手动修复。': 'The model catalog contains invalid entries. Fix it manually first.',
+        'Codex CLI 未返回模型清单。': 'Codex CLI did not return a model list.',
+        'Codex CLI 返回的模型清单格式无法识别。': 'The model list format returned by Codex CLI is not recognized.',
+        '无法读取 Codex 内置模型清单，请手动输入模型。': 'Unable to read the Codex built-in model catalog. Enter a model name manually.',
+        '未找到该内置模型。': 'Built-in model not found.', '未找到该模型条目。': 'Model entry not found.',
+        '不支持的模型来源。': 'Unsupported model source.', '不支持的模型列表模式。': 'Unsupported model list mode.',
+        '自定义模型目录为空：请先新增至少 1 个模型，再启用自定义目录。': 'The custom model catalog is empty. Add at least one model before enabling it.',
+        '同名模型 slug 已存在，请更换。': 'A model with the same slug already exists. Choose another.',
+        '编辑模型时不能修改 slug；请新增条目后再删除旧条目。': 'The slug cannot be changed while editing; add a new entry and delete the old one.',
+        '模型目录至少需要保留 1 个模型（Codex 不接受空目录）。': 'The catalog must keep at least one model (Codex rejects empty catalogs).',
+        '不支持的模型操作。': 'Unsupported model operation.',
         '(未选择记录)': '(No record selected)', '(空)': '(Empty)',
     };
     const reverse = Object.fromEntries(Object.entries(translations).map(([zh, en]) => [en, zh]));
@@ -166,6 +251,32 @@
             .replace(/^最近过期时间 (.+)$/, 'Nearest expiry $1')
             .replace(/^已更新 (.+) 保存$/, 'Updated $1 · saved')
             .replace(/^点击「刷新额度」重试（(.+)）$/, 'Click “Refresh usage” to retry ($1)')
+            // Codex 模型管理的动态提示与后端校验信息（放在通用词替换之前，避免“保存”等被提前替换）。
+            .replace(/^读取模型配置失败：(.+)$/, 'Failed to load model configuration: $1')
+            .replace(/^读取 Codex 内置模型清单失败：/g, 'Failed to read the Codex built-in model catalog: ')
+            .replace(/^当前模型 (.+) 不在自定义模型目录中，Codex 可能无法使用该模型。$/, 'Current model $1 is not in the custom model catalog; Codex may not be able to use it.')
+            .replace(/^切换为自定义模型目录会把 model_catalog_json 写回 config.toml，并让 Codex 读取：(.+)。继续？$/, 'Switching to the custom model catalog writes model_catalog_json back to config.toml and makes Codex read: $1. Continue?')
+            .replace(/^已切换 Codex 模型为 (.+)，请重启 Codex 或新建会话生效。$/, 'Switched Codex model to $1. Restart Codex or start a new session to apply.')
+            .replace(/^已新增模型 (.+)。$/, 'Added model $1.')
+            .replace(/^已保存模型 (.+)。$/, 'Saved model $1.')
+            .replace(/^已删除模型 (.+)。$/, 'Deleted model $1.')
+            .replace(/^删除模型 (.+)？$/, 'Delete model $1?')
+            .replace(/^当前模型：$/, 'Current model: ')
+            .replace(/^字段类型：/, 'Field type: ')
+            .replace(/^字段 (.+) 嵌套过深。$/, 'Field $1 is nested too deeply.')
+            .replace(/^字段 (.+) 必须是有限数字或 null。$/, 'Field $1 must be a finite number or null.')
+            .replace(/^字段 (.+) 必须是有限数字。$/, 'Field $1 must be a finite number.')
+            .replace(/^字段 (.+) 包含不允许的键名。$/, 'Field $1 contains a disallowed key name.')
+            .replace(/^字段 (.+) 含有不支持的值。$/, 'Field $1 contains an unsupported value.')
+            .replace(/^字段 (.+) 必须是字符串或 null。$/, 'Field $1 must be a string or null.')
+            .replace(/^字段 (.+) 必须是字符串数组。$/, 'Field $1 must be an array of strings.')
+            .replace(/^字段 (.+) 必须是字符串。$/, 'Field $1 must be a string.')
+            .replace(/^字段 (.+) 必须是布尔值。$/, 'Field $1 must be a boolean.')
+            .replace(/^字段 (.+) 必须是对象或 null。$/, 'Field $1 must be an object or null.')
+            .replace(/^字段 (.+) 必须是对象。$/, 'Field $1 must be an object.')
+            .replace(/^supported_reasoning_levels\[\]\.(.+) 必须是字符串。$/, 'supported_reasoning_levels[].$1 must be a string.')
+            .replace(/^service_tiers\[\]\.(.+) 必须是字符串。$/, 'service_tiers[].$1 must be a string.')
+            .replace(/^写入 config.toml 的 (.+) 校验失败。$/, 'Validation of $1 written to config.toml failed.')
             .replace(/^刷新 (\S+)/g, 'Refresh $1').replace(/(\d+)% 剩余/g, '$1% remaining')
             .replace(/已更新 /g, 'Updated ').replace(/保存/g, 'saved').replace(/账号/g, 'account')
             .replace(/出口：/g, 'Account: ').replace(/局域网 Base URL：/g, 'LAN base URL: ')

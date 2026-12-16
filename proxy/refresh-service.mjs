@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { defaultDirectory, initialize, readJSON, accountPath } from './storage.mjs';
 import { Credentials, claims, isDeepSeek } from './credentials.mjs';
+import { isCodeBuddy } from './codebuddy.mjs';
 import { upstreamFetch } from './server.mjs';
 
 export const refreshIntervalMs = 6 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ export async function refreshAll({ directory = defaultDirectory, fsApi = fs,
     for (const name of await accountFiles(authDirectory, fsApi)) {
         const file = accountPath({ auth_directory: authDirectory }, name);
         const before = await readJSON(file).catch(() => null);
-        if (!before || before.OPENAI_API_KEY || isDeepSeek(before)) {
+        if (!before || before.OPENAI_API_KEY || isDeepSeek(before) || isCodeBuddy(before)) {
             results.push({ name, status: 'skipped', reason: 'non-renewable' }); continue;
         }
         try {

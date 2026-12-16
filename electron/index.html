@@ -46,10 +46,27 @@
     <span id="curl-copy-status" class="muted" role="status"></span>
   </details>
   </div>
-  <div class="list-heading"><h2>代理出口账号</h2><div class="actions"><button id="add-deepseek">添加自定义 API 账号</button><button id="directory" class="text-button">选择授权目录</button></div></div>
+  <div class="list-heading"><h2>代理出口账号</h2><div class="actions"><button id="add-codebuddy">添加 CodeBuddy CLI</button><button id="add-deepseek">添加自定义 API 账号</button><button id="directory" class="text-button">选择授权目录</button></div></div>
   <p class="muted">切换只影响代理的新请求，不修改 Codex 直连授权；进行中的请求继续使用原账号。</p>
   <p id="directory-path" class="muted path"></p>
   <main id="accounts"><p class="muted">读取账号…</p></main>
+  <dialog id="codebuddy-dialog" class="account-dialog" aria-labelledby="codebuddy-title">
+    <form id="codebuddy-form">
+      <h2 id="codebuddy-title">添加 CodeBuddy CLI</h2>
+      <label>导入连接 JSON<input id="codebuddy-import" type="file" accept=".json,application/json"></label>
+      <label>账号名称<input id="codebuddy-name" required maxlength="100"></label>
+      <label>模型<input id="codebuddy-model" required maxlength="200" value="hy4flash"></label>
+      <label>CLI 路径（可选）<input id="codebuddy-path" maxlength="4096" spellcheck="false"></label>
+      <p class="muted">在代理所在机器的终端运行 CodeBuddy CLI 并登录。点击「检测 CLI 安装」查找 CLI。也可以通过服务环境变量 AUTH_SWITCHER_CODEBUDDY_CLI 指定路径。</p>
+      <p id="codebuddy-status" class="card-status" role="status"></p>
+      <div class="actions">
+        <button id="cancel-codebuddy" type="button">取消</button>
+        <button id="detect-codebuddy" type="button">检测 CLI 安装</button>
+        <button id="test-codebuddy" type="button">测试连接</button>
+        <button class="primary" type="submit">测试并保存</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="deepseek-dialog" class="account-dialog" aria-labelledby="deepseek-title">
     <form id="deepseek-form">
       <h2 id="deepseek-title">添加自定义 API 账号</h2>
@@ -77,7 +94,34 @@
       <div id="mode-key" class="mode-content" hidden><h3>Key · 连接本地代理</h3><p class="muted">自动配置 Base URL 和本地 Key，使用「本地代理」Tab 中的出口授权文件。</p><div class="actions"><button id="configure" class="primary">应用 Key 模式</button><button id="test-config">测试配置文件</button></div><p id="config-test-status" class="muted" role="status"></p></div>
       <div id="mode-auth-file" hidden><div class="list-heading codex-account-heading"><h3>Codex 授权文件</h3><button id="codex-directory" class="text-button">选择授权目录</button></div><p class="muted">点击卡片直接覆盖 Codex 授权文件，不刷新令牌、不校验额度，也不改变代理出口。应用后需重启 Codex；文件失效时仍需重新登录。</p><p id="codex-directory-path" class="muted path"></p><div id="codex-accounts"><p class="muted">读取账号…</p></div></div>
     </section>
+    <section class="card codex-panel codex-models-panel" aria-labelledby="codex-models-title">
+      <div class="list-heading"><h2 id="codex-models-title">Codex 模型</h2><div class="actions"><button id="add-codex-model" class="text-button" type="button">新增模型</button></div></div>
+      <p class="muted">切换 Codex 当前使用的模型与模型列表选项；修改后需重启 Codex 或新建会话生效。</p>
+      <div id="codex-model-mode" class="period-switch" role="group" aria-label="模型列表模式">
+        <button type="button" data-model-mode="custom" aria-pressed="false">自定义模型目录</button>
+        <button type="button" data-model-mode="auto" aria-pressed="false">自动（Codex 内置）</button>
+      </div>
+      <p id="codex-models-status" class="muted" role="status">读取模型配置…</p>
+      <p id="codex-models-hint" class="notice" hidden></p>
+      <div id="codex-model-list" class="codex-model-list"><p class="muted">读取模型配置…</p></div>
+      <div id="codex-model-manual" class="actions codex-model-manual" hidden>
+        <label>模型名称<input id="codex-model-manual-input" maxlength="200" autocomplete="off" spellcheck="false" placeholder="例如：gpt-6.2-sol"></label>
+        <button id="codex-model-manual-apply" type="button" class="primary">设为当前模型</button>
+      </div>
+      <p class="muted">修改模型配置后需重启 Codex 或新建会话生效；删除当前使用的模型前请先切换其他模型。</p>
+    </section>
   </section>
+  <dialog id="codex-model-dialog" class="codex-model-dialog" aria-labelledby="codex-model-dialog-title">
+    <form id="codex-model-form">
+      <h2 id="codex-model-dialog-title">新增模型</h2>
+      <label id="codex-model-template-row">模板来源<select id="codex-model-template"></select></label>
+      <p class="muted" id="codex-model-template-note">新增模型会复制所选条目作为骨架并保留全部字段，可在下方逐项修改。</p>
+      <div id="codex-model-fields" class="model-fields"></div>
+      <details id="codex-model-json" class="model-json"><summary>只读 JSON 预览</summary><pre id="codex-model-json-preview"></pre></details>
+      <p id="codex-model-dialog-status" class="card-status" role="status"></p>
+      <div class="dialog-actions"><button id="codex-model-cancel" type="button">取消</button><button id="codex-model-save" class="primary" type="submit">保存模型</button></div>
+    </form>
+  </dialog>
   <section id="cursor-page" role="tabpanel" aria-labelledby="tab-cursor" hidden>
     <section class="card codex-panel" aria-labelledby="cursor-title">
       <div class="list-heading"><h2 id="cursor-title">Cursor 代码联想与 Tab</h2></div>
@@ -113,7 +157,7 @@
     <p id="statistics-status" class="muted" role="status"></p>
   </section>
   <div id="notification" class="notification" hidden><span id="message" role="status" aria-live="polite"></span><button id="dismiss-notification" type="button" aria-label="关闭提示">×</button></div>
-  <dialog id="settings-dialog"><form method="dialog" id="settings-form"><h2>代理设置</h2><p class="muted">容量、502 Bad Gateway 和流式网络断开会在内部随机等待后重试。</p><label><input id="capacity-retry-enabled" type="checkbox"> 开启自动重试</label><div class="settings-range"><label>最大重试次数<input id="capacity-retry-max-retries" type="number" min="0" step="1"></label><label>最短秒<input id="capacity-retry-min" type="number" min="0.1" max="60" step="0.1"></label><label>最长秒<input id="capacity-retry-max" type="number" min="0.1" max="60" step="0.1"></label></div><p id="settings-status" class="muted"></p><div class="dialog-actions"><button value="cancel">取消</button><button id="save-settings" class="primary" value="default">保存设置</button></div></form></dialog>
+  <dialog id="settings-dialog"><form method="dialog" id="settings-form"><h2>代理设置</h2><p class="muted">容量、502 Bad Gateway 和流式网络断开会在内部随机等待后重试。</p><label><input id="capacity-retry-enabled" type="checkbox"> 开启自动重试</label><div class="settings-range"><label>最大重试次数<input id="capacity-retry-max-retries" type="number" min="0" step="1"></label><label>最短秒<input id="capacity-retry-min" type="number" min="0.1" max="60" step="0.1"></label><label>最长秒<input id="capacity-retry-max" type="number" min="0.1" max="60" step="0.1"></label></div><h3>智能调度</h3><p class="muted">每个代理出口账号独立统计；0 表示不设置该项限制。达到限制的 80% 后会优先选择其他账号。</p><label><input id="scheduling-enabled" type="checkbox"> 开启智能调度</label><label><input id="scheduling-keep-alive" type="checkbox"> 保活：整轮失败后持续重试</label><div id="scheduling-accounts" class="scheduling-accounts"></div><p id="settings-status" class="muted"></p><div class="dialog-actions"><button value="cancel">取消</button><button id="save-settings" class="primary" value="default">保存设置</button></div></form></dialog>
   <script src="i18n.js"></script><script src="renderer.js"></script>
 </body>
 </html>

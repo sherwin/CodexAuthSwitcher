@@ -9,15 +9,15 @@
         return true;
     }
     const routes = { status: ['status'], accounts: ['accounts'], statistics: ['statistics'], requestLogs: ['requestLogs', true], requestLog: ['requestLogs', true], settings: ['settings', true], priority: ['priority', true], custom: ['custom', true],
-        usage: ['usage', true], select: ['select', true], deepseek: ['deepseek', true], configure: ['configure', true],
-        authFile: ['auth-file', true], unconfigure: ['unconfigure', true] };
+        usage: ['usage', true], select: ['select', true], deepseek: ['deepseek', true], codebuddy: ['codebuddy', true], configure: ['configure', true],
+        authFile: ['auth-file', true], unconfigure: ['unconfigure', true], codexModels: ['codex-models', true] };
     async function request(route, data) {
         const response = await fetch('/api/' + route, { method: data === undefined ? 'GET' : 'POST',
             headers: { 'Content-Type': 'application/json', 'X-Switcher-Web': '1' },
             body: data === undefined ? undefined : JSON.stringify(data) });
         const result = await response.json();
         if (response.status === 401) { redirectToLogin('登录已过期，请重新登录。'); throw Error('登录已过期，请重新登录。'); }
-        if (!response.ok) throw Error(result.error || '操作失败');
+        if (!response.ok) { const error = Error(result.error || '操作失败'); if (result.code) error.code = result.code; throw error; }
         return result;
     }
     function copyText(text) {
@@ -35,8 +35,9 @@
             if (!route) return { ok: false, error: tr('不支持的操作') };
             const readSettings = (action === 'priority' || action === 'settings') && input === undefined;
             const target = action === 'statistics' && input ? route[0] + '?' + new URLSearchParams(input) : route[0];
-            try { return { ok: true, result: await request(target, route[1] && !readSettings ? input || {} : undefined) }; }
-            catch (error) { return { ok: false, error: error.message }; }
+            const body = action === 'codexModels' ? input : route[1] && !readSettings ? input || {} : undefined;
+            try { return { ok: true, result: await request(target, body) }; }
+            catch (error) { return { ok: false, error: error.message, code: error.code }; }
         },
         async chooseDirectory() {
             return chooseRemoteDirectory();

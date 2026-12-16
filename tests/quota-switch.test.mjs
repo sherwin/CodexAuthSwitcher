@@ -45,11 +45,11 @@ test('usage_limit_reached switches internally to the next enabled account, inclu
     });
 });
 
-test('a full exhausted round returns quota only after trying each enabled account once', async () => {
+test('a full exhausted round starts at the first priority account and tries each enabled account once', async () => {
     await scenario({ selected: 'b.json' }, async ({ response, attempts }) => {
         assert.equal(response.status, 429);
         assert.deepEqual(await response.json(), quota);
-        assert.deepEqual(attempts, ['b.json', 'custom.json', 'a.json']);
+        assert.deepEqual(attempts, ['a.json', 'b.json', 'custom.json']);
     });
 });
 

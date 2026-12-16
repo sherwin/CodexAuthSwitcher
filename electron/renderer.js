@@ -35,6 +35,30 @@ function renderCapacityRetrySettings(settings = health?.capacity_retry || { enab
     document.querySelector('#capacity-retry-max').value = settings.max_seconds;
     document.querySelector('#capacity-retry-max-retries').value = settings.max_retries;
 }
+function renderSchedulingSettings(settings = {}, entries = priorityData.entries || []) {
+    document.querySelector('#scheduling-enabled').checked = settings.enabled !== false;
+    document.querySelector('#scheduling-keep-alive').checked = settings.keep_alive === true;
+    const configured = settings.accounts || {};
+    const target = document.querySelector('#scheduling-accounts'); target.replaceChildren();
+    for (const entry of entries.filter(item => item.name !== '__custom__')) {
+        const values = configured[entry.name] || {};
+        const row = element('div', 'scheduling-account-row');
+        row.dataset.name = entry.name;
+        row.append(element('strong', '', entry.name));
+        for (const [field, label] of [['rpm', 'RPM'], ['tpm', 'TPM'], ['concurrency', '并发']]) {
+            const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.step = '1'; input.value = values[field] || 0; input.dataset.field = field; input.setAttribute('aria-label', `${entry.name} ${label}`); row.append(input);
+        }
+        target.append(row);
+    }
+}
+function collectSchedulingSettings() {
+    const accounts = {};
+    for (const row of document.querySelectorAll('.scheduling-account-row')) {
+        accounts[row.dataset.name] = Object.fromEntries([...row.querySelectorAll('input[data-field]')].map(input => [input.dataset.field, Number(input.value) || 0]));
+    }
+    return { enabled: document.querySelector('#scheduling-enabled').checked,
+        keep_alive: document.querySelector('#scheduling-keep-alive').checked, threshold_percent: 80, queue_wait_ms: 15000, accounts };
+}
 async function savePriorityBoard(enabledZone, disabledZone, status) {
     const order = [...enabledZone.querySelectorAll('.account-card'), ...disabledZone.querySelectorAll('.account-card')].map(row => row.dataset.name);
     const disabled = [...disabledZone.querySelectorAll('.account-card')].map(row => row.dataset.name);
@@ -100,6 +124,98 @@ async function applyApiAccountToCodex(item) {
     catch (error) { message(error.message, true); }
 }
 
+const codeBuddyDialog = document.querySelector('#codebuddy-dialog');
+if (codeBuddyDialog) {
+    const form = codeBuddyDialog.querySelector('form');
+    const name = form.querySelector('#codebuddy-name');
+    const model = form.querySelector('#codebuddy-model');
+    const cliPath = form.querySelector('#codebuddy-path');
+    const file = form.querySelector('#codebuddy-import');
+    const status = form.querySelector('#codebuddy-status');
+    const buttons = [...form.querySelectorAll('button')];
+    let saving = false;
+
+    function open(item) {
+        form.reset();
+        name.value = item?.name || '';
+        name.disabled = Boolean(item);
+        file.disabled = Boolean(item);
+        model.value = item?.model || 'hy4flash';
+        cliPath.value = item?.cli_path || '';
+        status.textContent = '';
+        codeBuddyDialog.querySelector('h2').textContent = tr(item ? '编辑 CodeBuddy CLI' : '添加 CodeBuddy CLI');
+        codeBuddyDialog.showModal();
+    }
+
+    async function submit(test) {
+        if (saving || (!test && !form.reportValidity())) return;
+        const account = name.value.trim().replace(/(?:\.codebuddy)?\.json$/, '').trim();
+        if (!test && !account) {
+            status.textContent = tr('CodeBuddy 配置无效。');
+            return;
+        }
+        saving = true;
+        buttons.forEach(button => { button.disabled = true; });
+        status.textContent = tr('正在测试 CodeBuddy CLI…');
+        try {
+            await call('codebuddy', { name: (account || 'codebuddy') + '.codebuddy.json',
+                model: model.value, cli_path: cliPath.value, test, edit: name.disabled });
+            if (test) status.textContent = tr('CodeBuddy CLI 连接成功。');
+            else {
+                codeBuddyDialog.close();
+                await refresh();
+                message('CodeBuddy CLI 配置已保存。');
+            }
+        } catch (error) {
+            status.textContent = tr(error.message.replace(/ \([a-z0-9_]+\)$/i, ''));
+        } finally {
+            saving = false;
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    }
+
+    document.querySelector('#add-codebuddy').addEventListener('click', () => open());
+    codeBuddyDialog.addEventListener('codebuddy-edit', event => open(event.detail));
+    codeBuddyDialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+    form.querySelector('#cancel-codebuddy').addEventListener('click', () => codeBuddyDialog.close());
+    form.querySelector('#detect-codebuddy').addEventListener('click', async () => {
+        if (saving) return;
+        saving = true;
+        buttons.forEach(button => { button.disabled = true; });
+        status.textContent = tr('正在检测 CodeBuddy CLI…');
+        try {
+            const result = await call('codebuddy', { detect: true });
+            cliPath.value = result.cli_path;
+            status.textContent = tr('已找到 CodeBuddy CLI，可以测试连接。');
+        } catch (error) {
+            status.textContent = tr(error.message);
+        } finally {
+            saving = false;
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    });
+    form.querySelector('#test-codebuddy').addEventListener('click', () => submit(true));
+    form.addEventListener('submit', event => { event.preventDefault(); void submit(false); });
+    file.addEventListener('change', async () => {
+        const selected = file.files[0];
+        if (!selected) return;
+        try {
+            if (selected.size > 16384) throw new Error();
+            const config = JSON.parse(await selected.text());
+            if (!config || Array.isArray(config) || typeof config !== 'object' ||
+                Object.keys(config).some(key => !['provider', 'name', 'model', 'cli_path'].includes(key)) ||
+                (config.provider !== undefined && config.provider !== 'codebuddy-cli') ||
+                typeof config.name !== 'string' || !config.name.trim() || config.name.length > 100 ||
+                (config.model !== undefined && typeof config.model !== 'string') ||
+                (config.cli_path !== undefined && typeof config.cli_path !== 'string')) throw new Error();
+            name.value = config.name;
+            model.value = config.model || 'hy4flash';
+            cliPath.value = config.cli_path || '';
+            status.textContent = '';
+        } catch { status.textContent = tr('请选择有效的 CodeBuddy 连接 JSON。'); }
+    });
+}
+
 document.querySelector('#add-deepseek').addEventListener('click', () => openDeepSeek());
 document.querySelector('#cancel-deepseek').addEventListener('click', () => document.querySelector('#deepseek-dialog').close());
 document.querySelector('#deepseek-dialog').addEventListener('cancel', event => { if (savingDeepSeek) event.preventDefault(); });
@@ -147,6 +263,657 @@ function selectWorkspace(tab) {
     document.querySelector('#cursor-page').hidden = tab !== 'cursor';
     document.querySelector('#open-statistics').hidden = tab !== 'proxy';
 }
+
+// ===== Codex 模型管理 =====
+// 模型条目是自由结构的 JSON：表单按字段类型递归渲染，所有修改先落在草稿对象上，
+// 提交时整条发给后端校验，避免前端与后端校验规则不一致。
+const CODEX_MODEL_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CODEX_MODEL_NULLABLE = {
+    tool_mode: 'string', default_service_tier: 'string', auto_review_model_override: 'string',
+    auto_compact_token_limit: 'number', availability_nux: 'object', upgrade: 'object',
+};
+const CODEX_MODEL_STRING_ARRAYS = new Set(['input_modalities', 'experimental_supported_tools', 'additional_speed_tiers']);
+const CODEX_MODEL_OBJECT_ARRAYS = {
+    supported_reasoning_levels: () => ({ effort: '', description: '' }),
+    service_tiers: () => ({ id: '', name: '', description: '' }),
+};
+const CODEX_MODEL_SUGGESTIONS = {
+    shell_type: ['default', 'local', 'shell_command', 'unified_exec', 'disabled'],
+    visibility: ['list', 'hide'],
+    apply_patch_tool_type: ['freeform'],
+    web_search_tool_type: ['text', 'text_and_image'],
+    default_reasoning_level: ['low', 'medium', 'high', 'xhigh', 'max'],
+    default_reasoning_summary: ['none', 'auto', 'concise', 'detailed'],
+    default_verbosity: ['low', 'medium', 'high'],
+    reasoning_summary_format: ['experimental'],
+    multi_agent_version: ['v1', 'v2'],
+    multi_agent_reasoning_effort: ['low', 'medium', 'high', 'xhigh'],
+    model_specialty: ['cyber'],
+    tool_mode: ['code_mode_only'],
+    default_service_tier: ['priority'],
+    comp_hash: ['3000'],
+    minimal_client_version: ['0.164.0'],
+};
+let codexModelState = null;
+let codexModelsBusy = false;
+let codexModelsRequest = 0;
+let codexModelDraft = null;
+let codexModelEditing = null;
+let codexModelTemplateRequest = 0;
+let codexModelDialogBusy = false;
+let codexModelFieldsHost = null;
+let codexModelDatalists = new Map();
+
+function codexModelTypeDefault(type) {
+    if (type === 'string') return '';
+    if (type === 'number') return 0;
+    if (type === 'boolean') return false;
+    if (type === 'object') return {};
+    if (type === 'array') return [];
+    return null;
+}
+function isCodexModelObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function cloneCodexModelValue(value) {
+    return JSON.parse(JSON.stringify(value));
+}
+function codexModelLastKey(path) {
+    const segment = String(path).split('.').pop() || '';
+    return segment.replace(/\[\d+\]$/, '');
+}
+function codexModelTypeLabel(value) {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return `${tr('数组')} · ${value.length}`;
+    if (typeof value === 'object') return `${tr('对象')} · ${Object.keys(value).length}`;
+    return tr({ string: '字符串', number: '数字', boolean: '布尔值' }[typeof value] || '值');
+}
+function ensureCodexModelDatalist(key) {
+    const id = 'codex-model-suggest-' + key;
+    if (codexModelDatalists.has(key)) return id;
+    const list = document.createElement('datalist');
+    list.id = id;
+    for (const value of CODEX_MODEL_SUGGESTIONS[key] || []) {
+        const option = document.createElement('option');
+        option.value = value;
+        list.append(option);
+    }
+    codexModelFieldsHost?.append(list);
+    codexModelDatalists.set(key, list);
+    return id;
+}
+function buildCodexModelHead(key, value) {
+    const head = element('div', 'model-field-head');
+    head.append(element('span', 'model-field-name', key), element('span', 'model-type', codexModelTypeLabel(value)));
+    return head;
+}
+function buildCodexModelString(value, path, assign) {
+    // instructions 等长文本用多行输入，其余使用单行文本框；已知枚举值提供候选但允许自由填写。
+    const long = /instructions|template|prompt/.test(path) || value.length > 160 || value.includes('\n');
+    const control = document.createElement(long ? 'textarea' : 'input');
+    if (long) {
+        control.className = 'model-textarea';
+        control.rows = Math.min(12, Math.max(4, Math.ceil(value.length / 120)));
+        control.spellcheck = false;
+    } else {
+        control.type = 'text';
+        control.autocomplete = 'off';
+        control.spellcheck = false;
+    }
+    control.value = value;
+    control.setAttribute('aria-label', path);
+    if (path === 'slug') {
+        control.maxLength = 200;
+        control.required = true;
+        control.placeholder = tr('例如：deepseek-flash');
+        if (codexModelEditing) {
+            control.readOnly = true;
+            control.setAttribute('aria-readonly', 'true');
+        }
+    } else if (path === 'display_name') {
+        control.maxLength = 200;
+        control.required = true;
+    }
+    if (!long && !path.includes('.') && !path.includes('[') && Object.hasOwn(CODEX_MODEL_SUGGESTIONS, path))
+        control.setAttribute('list', ensureCodexModelDatalist(path));
+    control.addEventListener('input', () => assign(control.value));
+    return control;
+}
+function buildCodexModelNumber(value, path, assign) {
+    const control = document.createElement('input');
+    control.type = 'number';
+    control.step = 'any';
+    control.required = true;
+    control.value = String(value);
+    control.setAttribute('aria-label', path);
+    control.addEventListener('input', () => {
+        const raw = control.value.trim();
+        const valid = raw !== '' && Number.isFinite(Number(raw));
+        control.classList.toggle('invalid', !valid);
+        control.setCustomValidity(valid ? '' : tr('请输入有效数字。'));
+        if (valid) assign(Number(raw));
+    });
+    return control;
+}
+function buildCodexModelBoolean(value, path, assign) {
+    const control = document.createElement('input');
+    control.type = 'checkbox';
+    control.checked = value;
+    control.setAttribute('aria-label', path);
+    control.addEventListener('change', () => assign(control.checked));
+    return control;
+}
+function buildCodexModelNullControl(path, assign) {
+    const select = document.createElement('select');
+    select.className = 'model-null-type';
+    select.setAttribute('aria-label', tr('字段类型：') + path);
+    for (const [type, label] of [['null', 'null'], ['string', '字符串'], ['number', '数字'], ['boolean', '布尔值'], ['object', '对象'], ['array', '数组']]) {
+        const option = document.createElement('option');
+        option.value = type;
+        option.textContent = tr(label);
+        select.append(option);
+    }
+    select.value = 'null';
+    select.addEventListener('change', () => {
+        if (select.value === 'null') return;
+        assign(codexModelTypeDefault(select.value), true);
+    });
+    return select;
+}
+function buildCodexModelArrayItem(value, path, assign, depth) {
+    if (isCodexModelObject(value)) return buildCodexModelObjectBody(value, path, depth);
+    if (Array.isArray(value)) return buildCodexModelArrayList(value, path, codexModelLastKey(path), assign, depth);
+    return buildCodexModelValueControl(value, path, assign, depth);
+}
+function buildCodexModelArrayList(value, path, key, assign, depth) {
+    const wrapper = element('div', 'model-array');
+    value.forEach((item, index) => {
+        const row = element('div', 'model-array-item');
+        const head = element('div', 'model-array-item-head');
+        head.append(element('span', '', `#${index + 1}`));
+        const remove = element('button', 'text-button model-array-remove', '移除');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', `${tr('移除')} ${path}[${index}]`);
+        remove.addEventListener('click', () => assign(value.filter((_, itemIndex) => itemIndex !== index), true));
+        head.append(remove);
+        row.append(head, buildCodexModelArrayItem(item, `${path}[${index}]`, (next, structural) => {
+            value[index] = next;
+            commitCodexModelDialog(structural);
+        }, depth + 1));
+        wrapper.append(row);
+    });
+    if (!value.length) wrapper.append(element('p', 'muted', '空数组'));
+    const add = element('button', 'text-button model-array-add', '添加一项');
+    add.type = 'button';
+    add.addEventListener('click', () => {
+        const template = CODEX_MODEL_OBJECT_ARRAYS[key];
+        const last = value[value.length - 1];
+        const next = value.slice();
+        next.push(template ? template() : isCodexModelObject(last) ? cloneCodexModelValue(last) : '');
+        assign(next, true);
+    });
+    wrapper.append(add);
+    return wrapper;
+}
+function buildCodexModelArray(value, path, assign, depth) {
+    const key = codexModelLastKey(path);
+    const allStrings = value.every(item => typeof item === 'string');
+    const useObjectBlocks = Object.hasOwn(CODEX_MODEL_OBJECT_ARRAYS, key);
+    // 字符串数组用“每行一项”的文本域，增删对象项使用块级列表。
+    if (CODEX_MODEL_STRING_ARRAYS.has(key) || (allStrings && value.length > 0) || (!value.length && !useObjectBlocks)) {
+        const area = document.createElement('textarea');
+        area.className = 'model-textarea model-string-array';
+        area.rows = Math.min(6, Math.max(2, value.length + 1));
+        area.spellcheck = false;
+        area.value = value.join('\n');
+        area.placeholder = tr('每行一项');
+        area.setAttribute('aria-label', path);
+        area.addEventListener('input', () => assign(area.value.split(/\r?\n/).map(item => item.trim()).filter(Boolean)));
+        return area;
+    }
+    return buildCodexModelArrayList(value, path, key, assign, depth);
+}
+function buildCodexModelValueControl(value, path, assign, depth) {
+    if (value === null) return buildCodexModelNullControl(path, assign);
+    if (typeof value === 'boolean') return buildCodexModelBoolean(value, path, assign);
+    if (typeof value === 'number') return buildCodexModelNumber(value, path, assign);
+    if (typeof value === 'string') return buildCodexModelString(value, path, assign);
+    if (Array.isArray(value)) return buildCodexModelArray(value, path, assign, depth);
+    if (isCodexModelObject(value)) return buildCodexModelObjectBody(value, path, depth + 1);
+    return element('span', 'muted', String(value));
+}
+function buildCodexModelObjectBody(object, basePath, depth) {
+    const body = element('div', basePath ? 'model-group-body' : 'model-fields-body');
+    const keys = Object.keys(object);
+    if (!keys.length) body.append(element('p', 'muted', '空对象'));
+    for (const key of keys) {
+        if (CODEX_MODEL_FORBIDDEN_KEYS.has(key)) continue;
+        const path = basePath ? `${basePath}.${key}` : key;
+        body.append(buildCodexModelField(key, object[key], path, (next, structural) => {
+            object[key] = next;
+            commitCodexModelDialog(structural);
+        }, depth));
+    }
+    return body;
+}
+function buildCodexModelNullableToggle(path, value, assign) {
+    const toggle = document.createElement('label');
+    toggle.className = 'model-null';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = value === null;
+    checkbox.setAttribute('aria-label', `${path} null`);
+    // 嵌套在摘要里的复选框不应触发展开/折叠。
+    checkbox.addEventListener('click', event => event.stopPropagation?.());
+    checkbox.addEventListener('change', () => assign(checkbox.checked ? null : codexModelTypeDefault(CODEX_MODEL_NULLABLE[path]), true));
+    toggle.append(checkbox, element('span', '', 'null'));
+    return toggle;
+}
+function buildCodexModelGroup(key, value, path, assign, depth) {
+    const details = document.createElement('details');
+    details.className = 'model-group';
+    const size = JSON.stringify(value).length;
+    // 常用的小对象默认展开，model_messages 等大块默认折叠。
+    details.open = key === 'truncation_policy' || (key !== 'model_messages' && depth <= 2 && size < 600);
+    const summary = element('summary');
+    summary.append(element('span', 'model-field-name', key), element('span', 'model-type', codexModelTypeLabel(value)));
+    if (isCodexModelNullableField(path)) summary.append(buildCodexModelNullableToggle(path, value, assign));
+    details.append(summary, buildCodexModelObjectBody(value, path, depth + 1));
+    return details;
+}
+function isCodexModelNullableField(path) {
+    return !path.includes('.') && !path.includes('[') && Object.hasOwn(CODEX_MODEL_NULLABLE, path);
+}
+function buildCodexModelField(key, value, path, assign, depth) {
+    if (isCodexModelObject(value)) return buildCodexModelGroup(key, value, path, assign, depth);
+    const field = element('div', 'model-field');
+    field.dataset.path = path;
+    const head = buildCodexModelHead(key, value);
+    const body = element('div', 'model-field-body');
+    if (isCodexModelNullableField(path)) {
+        head.append(buildCodexModelNullableToggle(path, value, assign));
+        if (value === null) body.append(element('span', 'model-null-value', 'null'));
+        else body.append(buildCodexModelValueControl(value, path, assign, depth));
+    } else {
+        body.append(buildCodexModelValueControl(value, path, assign, depth));
+    }
+    field.append(head, body);
+    return field;
+}
+function updateCodexModelJsonPreview() {
+    const preview = document.querySelector('#codex-model-json-preview');
+    if (!preview) return;
+    try { preview.textContent = codexModelDraft ? JSON.stringify(codexModelDraft, null, 2) : ''; }
+    catch { preview.textContent = ''; }
+}
+function renderCodexModelFields() {
+    const host = document.querySelector('#codex-model-fields');
+    if (!host) return;
+    host.replaceChildren();
+    if (!codexModelDraft) return;
+    codexModelFieldsHost = host;
+    codexModelDatalists = new Map();
+    host.append(buildCodexModelObjectBody(codexModelDraft, '', 0));
+    updateCodexModelJsonPreview();
+}
+function commitCodexModelDialog(structural) {
+    if (structural) renderCodexModelFields();
+    else updateCodexModelJsonPreview();
+}
+function codexModelTemplateGroups(state) {
+    const groups = [];
+    if (state?.builtin?.available && state.builtin.models?.length) {
+        groups.push({ label: 'Codex 内置模型（自动获取）', options: state.builtin.models.map(model => ({ source: 'builtin', slug: model.slug,
+            label: `${model.display_name || model.slug} (${model.slug})` })) });
+    }
+    if (state?.catalog?.valid && state.catalog.models?.length) {
+        groups.push({ label: '当前模型目录', options: state.catalog.models.map(model => ({ source: 'catalog', slug: model.slug,
+            label: `${model.display_name || model.slug} (${model.slug})` })) });
+    }
+    return groups;
+}
+function fillCodexModelTemplateSelect(groups) {
+    const select = document.querySelector('#codex-model-template');
+    select.replaceChildren();
+    for (const group of groups) {
+        const optgroup = document.createElement('optgroup');
+        optgroup.label = tr(group.label);
+        for (const option of group.options) {
+            const node = document.createElement('option');
+            node.value = `${option.source}:${option.slug}`;
+            node.textContent = option.label;
+            optgroup.append(node);
+        }
+        select.append(optgroup);
+    }
+}
+async function loadCodexModelTemplate(encoded) {
+    const separator = String(encoded).indexOf(':');
+    const source = encoded.slice(0, separator), slug = encoded.slice(separator + 1);
+    const request = ++codexModelTemplateRequest;
+    const status = document.querySelector('#codex-model-dialog-status');
+    status.textContent = tr('读取模型模板…');
+    try {
+        const result = await call('codexModels', { action: 'entry', source, slug });
+        if (request !== codexModelTemplateRequest) return;
+        codexModelDraft = cloneCodexModelValue(result.entry);
+        // 新增时必须填写新的 slug，避免直接复用模板 slug 触发重复错误。
+        if (!codexModelEditing) codexModelDraft.slug = '';
+        status.textContent = '';
+        renderCodexModelFields();
+        document.querySelector('#codex-model-fields [data-path="slug"] input')?.focus();
+    } catch (error) {
+        if (request !== codexModelTemplateRequest) return;
+        codexModelDraft = null;
+        document.querySelector('#codex-model-fields').replaceChildren();
+        updateCodexModelJsonPreview();
+        status.textContent = tr(error.message);
+    }
+}
+async function openAddCodexModel() {
+    if (codexModelsBusy) return;
+    if (!codexModelState?.configExists) { message('未找到 Codex config.toml，请先应用 Codex 连接模式。', true); return; }
+    if (codexModelState.mode !== 'custom') { message('请先切换为自定义模型目录，再新增或编辑模型。', true); return; }
+    const groups = codexModelTemplateGroups(codexModelState);
+    if (!groups.length) { message('没有可用的模型模板：需要可用的 Codex CLI 或有效的模型目录。', true); return; }
+    codexModelEditing = null;
+    codexModelDraft = null;
+    codexModelTemplateRequest += 1;
+    fillCodexModelTemplateSelect(groups);
+    document.querySelector('#codex-model-dialog-title').textContent = tr('新增模型');
+    document.querySelector('#codex-model-template-row').hidden = false;
+    document.querySelector('#codex-model-template-note').hidden = false;
+    document.querySelector('#codex-model-dialog-status').textContent = '';
+    document.querySelector('#codex-model-fields').replaceChildren();
+    document.querySelector('#codex-model-json-preview').textContent = '';
+    document.querySelector('#codex-model-dialog').showModal();
+    await loadCodexModelTemplate(document.querySelector('#codex-model-template').value);
+}
+async function openEditCodexModel(slug) {
+    if (codexModelsBusy || !codexModelState?.configExists) return;
+    codexModelEditing = slug;
+    codexModelDraft = null;
+    codexModelTemplateRequest += 1;
+    const status = document.querySelector('#codex-model-dialog-status');
+    document.querySelector('#codex-model-dialog-title').textContent = tr('编辑模型');
+    document.querySelector('#codex-model-template-row').hidden = true;
+    document.querySelector('#codex-model-template-note').hidden = true;
+    document.querySelector('#codex-model-fields').replaceChildren();
+    document.querySelector('#codex-model-json-preview').textContent = '';
+    status.textContent = tr('读取模型条目…');
+    document.querySelector('#codex-model-dialog').showModal();
+    try {
+        const result = await call('codexModels', { action: 'entry', source: 'catalog', slug });
+        if (codexModelEditing !== slug) return;
+        codexModelDraft = cloneCodexModelValue(result.entry);
+        status.textContent = '';
+        renderCodexModelFields();
+    } catch (error) {
+        if (codexModelEditing !== slug) return;
+        status.textContent = tr(error.message);
+    }
+}
+async function submitCodexModelDialog(event) {
+    event?.preventDefault?.();
+    if (codexModelDialogBusy || !codexModelDraft) return;
+    const form = document.querySelector('#codex-model-form');
+    if (form && typeof form.reportValidity === 'function' && !form.reportValidity()) return;
+    const status = document.querySelector('#codex-model-dialog-status');
+    const save = document.querySelector('#codex-model-save');
+    const cancel = document.querySelector('#codex-model-cancel');
+    const editing = codexModelEditing;
+    const slug = codexModelDraft.slug;
+    const input = editing
+        ? { action: 'update-model', slug: editing, entry: codexModelDraft }
+        : { action: 'create-model', entry: codexModelDraft };
+    codexModelDialogBusy = true;
+    if (save) save.disabled = true;
+    if (cancel) cancel.disabled = true;
+    status.textContent = tr('保存中…');
+    try {
+        codexModelState = await call('codexModels', input);
+        document.querySelector('#codex-model-dialog').close();
+        renderCodexModels();
+        message(editing ? `已保存模型 ${editing}。` : `已新增模型 ${slug}。`);
+    } catch (error) {
+        status.textContent = tr(error.message);
+    } finally {
+        codexModelDialogBusy = false;
+        if (save) save.disabled = false;
+        if (cancel) cancel.disabled = false;
+    }
+}
+function codexBuiltinErrorText(builtin) {
+    if (builtin?.error === 'codex_cli_unavailable') return tr('未找到 Codex CLI，无法自动读取内置模型清单；可手动输入模型名称。');
+    if (builtin?.error === 'codex_models_empty') return tr('Codex CLI 返回的内置模型清单为空；可手动输入模型名称。');
+    return tr('读取 Codex 内置模型清单失败：') + tr(builtin?.error || '未知错误');
+}
+function renderCodexModelCard(model, mode, state) {
+    const card = element('section', `codex-model-card${model.slug === state.model ? ' active' : ''}`);
+    card.dataset.slug = model.slug;
+    const info = element('div', 'codex-model-info');
+    const title = element('div', 'codex-model-title');
+    title.append(element('strong', '', model.display_name || model.slug), element('code', 'codex-model-slug', model.slug));
+    if (model.slug === state.model) title.append(element('span', 'badge', '当前模型'));
+    const meta = [];
+    if (model.context_window != null) {
+        const context = Number(model.context_window);
+        meta.push(`${tr('上下文')} ${Number.isFinite(context) ? context.toLocaleString('en-US') : model.context_window}`);
+    }
+    if (model.tool_mode) meta.push(`tool_mode ${model.tool_mode}`);
+    if (model.default_reasoning_level) meta.push(`${tr('默认推理')} ${model.default_reasoning_level}`);
+    if (model.priority != null) meta.push(`${tr('优先级')} ${model.priority}`);
+    if (model.supported_in_api === true) meta.push(tr('支持 API'));
+    if (model.visibility === 'hide') meta.push(tr('隐藏'));
+    info.append(title);
+    if (meta.length) info.append(element('p', 'muted codex-model-meta', meta.join(' · ')));
+    if (model.description) info.append(element('p', 'muted codex-model-description', model.description));
+    const actions = element('div', 'actions codex-model-actions');
+    const disabled = codexModelsBusy || !state.configExists;
+    if (mode === 'custom' && state.catalog.valid) {
+        const edit = element('button', '', '编辑');
+        edit.type = 'button';
+        edit.disabled = disabled;
+        edit.addEventListener('click', () => { void openEditCodexModel(model.slug); });
+        const remove = element('button', 'danger-button', '删除');
+        remove.type = 'button';
+        remove.disabled = disabled;
+        remove.addEventListener('click', () => { void deleteCodexModel(model.slug); });
+        actions.append(edit, remove);
+    }
+    const use = element('button', model.slug === state.model ? '' : 'primary', model.slug === state.model ? '当前模型' : '设为当前模型');
+    use.type = 'button';
+    use.disabled = disabled || model.slug === state.model;
+    use.addEventListener('click', () => { void switchCodexModel(model.slug); });
+    actions.append(use);
+    card.append(info, actions);
+    return card;
+}
+function renderCodexModels() {
+    const status = document.querySelector('#codex-models-status');
+    const hint = document.querySelector('#codex-models-hint');
+    const list = document.querySelector('#codex-model-list');
+    const manual = document.querySelector('#codex-model-manual');
+    const add = document.querySelector('#add-codex-model');
+    if (!status || !list) return;
+    const state = codexModelState;
+    const modeButtons = [...document.querySelectorAll('#codex-model-mode button')];
+    if (!state) {
+        status.textContent = tr('读取模型配置…');
+        if (add) add.disabled = true;
+        for (const button of modeButtons) button.disabled = true;
+        return;
+    }
+    const mode = state.mode === 'custom' ? 'custom' : 'auto';
+    for (const button of modeButtons) {
+        button.setAttribute('aria-pressed', String(button.dataset.modelMode === mode));
+        button.disabled = !state.configExists || codexModelsBusy;
+    }
+    const catalogEditable = state.configExists && mode === 'custom' && (state.catalog.valid || state.catalog.error === 'catalog_missing');
+    if (add) add.disabled = !catalogEditable || codexModelsBusy;
+    const summary = [tr('当前模型：') + (state.model || tr('未设置'))];
+    if (mode === 'custom') {
+        summary.push(tr('自定义模型目录'));
+        if (state.catalog.path || state.catalogSpec) summary.push(state.catalog.path || state.catalogSpec);
+        if (state.catalog.valid) summary.push(`${state.catalog.count} ${tr('个模型')}`);
+    } else {
+        summary.push(tr('自动模式（Codex 内置清单）'));
+        if (state.builtin?.available) summary.push(`${state.builtin.count} ${tr('个模型')}`);
+    }
+    status.textContent = summary.filter(Boolean).join(' · ');
+    const hints = [];
+    if (!state.configExists) hints.push(tr('未找到 Codex config.toml，请先在「Codex 连接配置」应用 Key 或授权文件模式。'));
+    if (state.configExists && mode === 'auto') {
+        hints.push(tr('自动模式让 Codex 使用自身内置模型清单，不写入 model_catalog_json；DeepSeek 等需要声明 tool_mode 的账号请切换为自定义模型目录。'));
+        if (!state.builtin?.available) hints.push(codexBuiltinErrorText(state.builtin));
+    }
+    if (state.configExists && mode === 'custom') {
+        if (state.catalog.error === 'catalog_missing') hints.push(tr('自定义模型目录文件不存在，新增模型时会创建：') + (state.catalog.path || state.catalogSpec || ''));
+        else if (state.catalog.error === 'invalid_json') hints.push(tr('模型目录 JSON 语法无效，无法读取或修改，请手动修复：') + (state.catalog.path || ''));
+        else if (state.catalog.error === 'invalid_catalog') hints.push(tr('模型目录结构无效（需要包含 models 数组），请手动修复：') + (state.catalog.path || ''));
+        else if (state.catalog.valid && !state.catalog.count) hints.push(tr('模型目录为空：Codex 至少需要 1 个模型，请新增模型或切换为自动模式。'));
+        if (state.model && state.catalog.valid && state.catalog.models.length && !state.catalog.models.some(model => model.slug === state.model))
+            hints.push(tr(`当前模型 ${state.model} 不在自定义模型目录中，Codex 可能无法使用该模型。`));
+    }
+    if (hint) {
+        hint.hidden = !hints.length;
+        hint.textContent = hints.join(' ');
+    }
+    const manualVisible = Boolean(state.configExists && mode === 'auto' && !state.builtin?.available);
+    if (manual) manual.hidden = !manualVisible;
+    const manualInput = document.querySelector('#codex-model-manual-input');
+    const manualApply = document.querySelector('#codex-model-manual-apply');
+    if (manualInput) manualInput.disabled = !manualVisible || codexModelsBusy;
+    if (manualApply) manualApply.disabled = !manualVisible || codexModelsBusy;
+    list.replaceChildren();
+    const models = mode === 'custom'
+        ? (state.catalog.valid ? state.catalog.models : [])
+        : (state.builtin?.available ? state.builtin.models : []);
+    if (mode === 'auto' && !state.builtin?.available) {
+        list.append(element('p', 'muted', state.configExists ? '无法自动获取 Codex 内置模型清单；可在下方手动输入模型名称。' : '读取 Codex 模型配置…'));
+        return;
+    }
+    if (!models.length) {
+        list.append(element('p', 'muted', mode === 'custom'
+            ? (state.catalog.valid ? '模型目录为空，请点击「新增模型」。' : '暂无可显示的模型。')
+            : '没有可用的内置模型。'));
+        return;
+    }
+    for (const model of models) list.append(renderCodexModelCard(model, mode, state));
+}
+async function loadCodexModels() {
+    const request = ++codexModelsRequest;
+    try {
+        const state = await call('codexModels');
+        if (request !== codexModelsRequest) return;
+        codexModelState = state;
+        renderCodexModels();
+    } catch (error) {
+        if (request !== codexModelsRequest) return;
+        codexModelState = null;
+        renderCodexModels();
+        const status = document.querySelector('#codex-models-status');
+        if (status) status.textContent = tr(`读取模型配置失败：${error.message}`);
+        document.querySelector('#codex-model-list')?.replaceChildren();
+    }
+}
+async function switchCodexModel(model) {
+    if (codexModelsBusy || !codexModelState?.configExists || !model || model === codexModelState.model) return;
+    codexModelsBusy = true;
+    renderCodexModels();
+    try {
+        codexModelState = await call('codexModels', { action: 'switch-model', model });
+        message(`已切换 Codex 模型为 ${model}，请重启 Codex 或新建会话生效。`);
+    } catch (error) {
+        message(error.message, true);
+    } finally {
+        codexModelsBusy = false;
+        renderCodexModels();
+    }
+}
+async function changeCodexModelMode(mode) {
+    if (codexModelsBusy || !codexModelState?.configExists) return;
+    if (!['auto', 'custom'].includes(mode) || mode === codexModelState.mode) return;
+    const spec = codexModelState.catalog.path || codexModelState.catalogSpec || '';
+    const text = mode === 'auto'
+        ? '切换为自动模式会从 config.toml 移除 model_catalog_json，Codex 将使用内置模型清单；自定义模型目录文件会保留但不再生效。继续？'
+        : `切换为自定义模型目录会把 model_catalog_json 写回 config.toml，并让 Codex 读取：${spec}。继续？`;
+    if (!confirm(tr(text))) return;
+    codexModelsBusy = true;
+    renderCodexModels();
+    try {
+        codexModelState = await call('codexModels', { action: 'set-mode', mode });
+        message(mode === 'auto' ? '已将模型列表切换为自动模式，请重启 Codex 或新建会话生效。'
+            : '已将模型列表切换为自定义模型目录，请重启 Codex 或新建会话生效。');
+    } catch (error) {
+        message(error.message, true);
+    } finally {
+        codexModelsBusy = false;
+        renderCodexModels();
+    }
+}
+async function deleteCodexModel(slug) {
+    if (codexModelsBusy || !codexModelState?.configExists) return;
+    const lines = [tr(`删除模型 ${slug}？`)];
+    if (slug === codexModelState.model) lines.push(tr('该模型是当前使用的模型，删除后请切换其他模型，否则 Codex 可能无法启动。'));
+    if (!confirm(lines.join('\n'))) return;
+    codexModelsBusy = true;
+    renderCodexModels();
+    try {
+        codexModelState = await call('codexModels', { action: 'delete-model', slug });
+        message(`已删除模型 ${slug}。`);
+    } catch (error) {
+        message(error.message, true);
+    } finally {
+        codexModelsBusy = false;
+        renderCodexModels();
+    }
+}
+async function applyManualCodexModel() {
+    if (codexModelsBusy || !codexModelState?.configExists) return;
+    const input = document.querySelector('#codex-model-manual-input');
+    const model = String(input?.value || '').trim();
+    if (!model) { message('请输入模型名称。', true); return; }
+    codexModelsBusy = true;
+    renderCodexModels();
+    try {
+        codexModelState = await call('codexModels', { action: 'switch-model', model });
+        if (input) input.value = '';
+        message(`已切换 Codex 模型为 ${model}，请重启 Codex 或新建会话生效。`);
+    } catch (error) {
+        message(error.message, true);
+    } finally {
+        codexModelsBusy = false;
+        renderCodexModels();
+    }
+}
+function bindCodexModels() {
+    document.querySelector('#codex-model-mode').addEventListener('click', event => {
+        const button = event.target.closest('button[data-model-mode]');
+        if (button) void changeCodexModelMode(button.dataset.modelMode);
+    });
+    document.querySelector('#add-codex-model').addEventListener('click', () => { void openAddCodexModel(); });
+    document.querySelector('#codex-model-manual-apply').addEventListener('click', () => { void applyManualCodexModel(); });
+    document.querySelector('#codex-model-manual-input').addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); void applyManualCodexModel(); }
+    });
+    document.querySelector('#codex-model-template').addEventListener('change', event => {
+        if (!codexModelEditing) void loadCodexModelTemplate(event.target.value);
+    });
+    const dialog = document.querySelector('#codex-model-dialog');
+    dialog.addEventListener('cancel', event => { if (codexModelDialogBusy) event.preventDefault(); });
+    dialog.addEventListener('close', () => {
+        codexModelDraft = null;
+        codexModelEditing = null;
+        codexModelTemplateRequest += 1;
+        document.querySelector('#codex-model-fields').replaceChildren();
+        document.querySelector('#codex-model-dialog-status').textContent = '';
+    });
+    document.querySelector('#codex-model-cancel').addEventListener('click', () => dialog.close());
+    document.querySelector('#codex-model-form').addEventListener('submit', event => { void submitCodexModelDialog(event); });
+}
+bindCodexModels();
+// ===== Codex 模型管理结束 =====
 
 const number = value => Number(value || 0).toLocaleString(typeof window !== 'undefined' && window.i18n?.language === 'zh' ? 'zh-CN' : 'en-US');
 function tokenNumber(value) {
@@ -341,6 +1108,7 @@ function message(text, error = false) {
 
 async function call(action, input) {
     const result = await api.call(action, input);
+    if (!result.ok && action === 'codebuddy') throw new Error(tr(result.error));
     if (!result.ok) throw new Error(`${result.error}${result.code ? ` (${result.code})` : ''}`);
     return result.result;
 }
@@ -396,10 +1164,10 @@ function render() {
 }
 
 function renderAccounts(target, direct) {
-    const cards = [];
+    const cards = [], manualCards = [];
     if (!items.length) { target.replaceChildren(element('p', 'muted', '此目录没有 JSON 授权文件，请选择授权目录。')); return; }
     for (const item of items) {
-        if (direct && item.provider === 'deepseek') continue;
+        if (direct && ['deepseek', 'codebuddy-cli'].includes(item.provider)) continue;
         const cached = usage.get(item.name);
         const data = cached?.data;
         const limits = data?.rate_limit || data?.rateLimitsByLimitId?.codex || data?.rateLimits;
@@ -409,7 +1177,7 @@ function renderAccounts(target, direct) {
         card.draggable = !direct;
         const header = element('div', 'card-header');
         const label = element('div');
-        label.append(element('span', 'account-name', item.name));
+        label.append(element('span', 'account-name', item.provider === 'codebuddy-cli' ? item.name.replace(/\.codebuddy\.json$/, '') : item.name));
         if (active) label.append(element('span', 'badge', direct ? 'Codex 直连' : '代理出口'));
         if (data?.plan_type) label.append(element('span', 'plan', data.plan_type));
         const select = element('button', active ? '' : 'primary', active ? '当前账号' : '切换到此账号');
@@ -424,6 +1192,29 @@ function renderAccounts(target, direct) {
         const identity = element('div', 'account-header-identity');
         identity.append(label);
         header.append(identity, actions);
+        if (item.provider === 'codebuddy-cli') {
+            card.draggable = false;
+            label.append(element('span', 'plan', 'CodeBuddy CLI'));
+            const edit = element('button', '', '编辑配置');
+            edit.disabled = busy;
+            edit.addEventListener('click', () => codeBuddyDialog.dispatchEvent(new CustomEvent('codebuddy-edit', { detail: item })));
+            const check = element('button', '', '检测连接');
+            check.disabled = busy;
+            check.addEventListener('click', async () => {
+                check.disabled = true;
+                message('正在测试 CodeBuddy CLI…');
+                try {
+                    await call('codebuddy', { check: true, name: item.name });
+                    message('CodeBuddy CLI 连接成功。');
+                } catch (error) {
+                    message(error.message, true);
+                } finally { check.disabled = busy; }
+            });
+            actions.replaceChildren(edit, check, select);
+            card.append(header, element('p', 'muted', item.model));
+            manualCards.push(card);
+            continue;
+        }
         if (item.provider === 'deepseek') {
             label.append(element('span', 'plan', '自定义 API · Key'));
             const edit = element('button', '', '编辑配置');
@@ -460,6 +1251,7 @@ function renderAccounts(target, direct) {
         card.append(header, metrics, updateStatus, tokenStatus);
         cards.push(card);
     }
+    if (!cards.length && manualCards.length) { target.replaceChildren(...manualCards); return; }
     if (!cards.length) { target.replaceChildren(element('p', 'muted', direct ? '没有可用于 Codex 直连的 ChatGPT 授权文件。' : '此目录没有 JSON 授权文件，请选择授权目录。')); return; }
     if (direct) { target.replaceChildren(...cards); return; }
     const priorityEntries = Array.isArray(priorityData.entries) ? priorityData.entries : [];
@@ -539,7 +1331,7 @@ function renderAccounts(target, direct) {
         identity?.prepend(dragHandle);
     }
     wire(enabledDrop, disabledDrop); wire(disabledDrop, enabledDrop);
-    target.replaceChildren(heading, enabledZone, disabledZone);
+    target.replaceChildren(...manualCards, heading, enabledZone, disabledZone);
 }
 
 function nearestResetCreditExpiry(available) {
@@ -675,7 +1467,8 @@ async function refresh() {
         document.querySelector('#directory-path').textContent = result.authDirectory;
         document.querySelector('#codex-directory-path').textContent = result.authDirectory;
         render();
-        await Promise.all(items.filter(item => item.provider !== 'deepseek').map(item => refreshAccount(item.name)));
+        void loadCodexModels();
+        await Promise.all(items.filter(item => !['deepseek', 'codebuddy-cli'].includes(item.provider)).map(item => refreshAccount(item.name)));
     } catch (error) { message(error.message, true); }
     finally { document.querySelector('#refresh').disabled = false; }
 }
@@ -695,7 +1488,10 @@ async function switchAccount(name) {
 document.querySelector('#refresh').addEventListener('click', refresh);
 document.querySelector('#workspace-tabs').addEventListener('click', event => {
     const button = event.target.closest('button[role=tab]');
-    if (button) selectWorkspace(button.id === 'tab-proxy' ? 'proxy' : button.id === 'tab-cursor' ? 'cursor' : 'codex');
+    if (button) {
+        selectWorkspace(button.id === 'tab-proxy' ? 'proxy' : button.id === 'tab-cursor' ? 'cursor' : 'codex');
+        if (button.id === 'tab-codex') void loadCodexModels();
+    }
 });
 document.querySelector('#workspace-tabs').addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -732,6 +1528,7 @@ document.querySelector('#unconfigure').addEventListener('click', async () => {
     try {
         await call('unconfigure');
         await updateHealth();
+        void loadCodexModels();
         message('已设为空；Codex 现有配置和授权未改写，本地代理继续运行。');
     } catch (error) { message(error.message, true); }
     finally { busy = false; renderCodexMode(); render(); }
@@ -743,6 +1540,7 @@ document.querySelector('#configure').addEventListener('click', async () => {
     try {
         await call('configure');
         await updateHealth();
+        void loadCodexModels();
         message('Key 配置已覆盖新旧会话。请完全退出并重开 Codex，在原会话发送消息验证；聊天记录不变。');
     } catch (error) { message(error.message, true); }
     finally { busy = false; await updateHealth(); render(); }
@@ -758,8 +1556,8 @@ document.querySelector('#test-config').addEventListener('click', async () => {
     } catch (error) { status.textContent = tr(`配置文件测试失败：${error.message}`); status.className = 'muted danger'; }
     finally { button.disabled = false; }
 });
-document.querySelector('#open-settings').addEventListener('click', async () => { const result = await call('settings'); renderCapacityRetrySettings(result.capacity_retry); document.querySelector('#settings-dialog').showModal(); });
-document.querySelector('#save-settings').addEventListener('click', async event => { event.preventDefault(); const status = document.querySelector('#settings-status'); try { const min = Number(document.querySelector('#capacity-retry-min').value), max = Number(document.querySelector('#capacity-retry-max').value), maxRetries = Number(document.querySelector('#capacity-retry-max-retries').value); const result = await call('settings', { capacity_retry: { enabled: document.querySelector('#capacity-retry-enabled').checked, min_seconds: min, max_seconds: max, max_retries: maxRetries } }); renderCapacityRetrySettings(result.capacity_retry); document.querySelector('#settings-dialog').close(); message('重试设置已保存。'); } catch (error) { status.textContent = error.message; } });
+document.querySelector('#open-settings').addEventListener('click', async () => { const [result, priority] = await Promise.all([call('settings'), call('priority')]); priorityData = priority; renderCapacityRetrySettings(result.capacity_retry); renderSchedulingSettings(result.scheduling, priorityData.entries); document.querySelector('#settings-dialog').showModal(); });
+document.querySelector('#save-settings').addEventListener('click', async event => { event.preventDefault(); const status = document.querySelector('#settings-status'); try { const min = Number(document.querySelector('#capacity-retry-min').value), max = Number(document.querySelector('#capacity-retry-max').value), maxRetries = Number(document.querySelector('#capacity-retry-max-retries').value); const result = await call('settings', { capacity_retry: { enabled: document.querySelector('#capacity-retry-enabled').checked, min_seconds: min, max_seconds: max, max_retries: maxRetries }, scheduling: collectSchedulingSettings() }); renderCapacityRetrySettings(result.capacity_retry); document.querySelector('#settings-dialog').close(); message('重试和智能调度设置已保存。'); } catch (error) { status.textContent = error.message; } });
 document.querySelector('#open-request-logs').addEventListener('click', () => { document.querySelector('#home-page').hidden = true; document.querySelector('#request-logs-page').hidden = false; refreshRequestLogs(1); });
 document.querySelector('#back-from-logs').addEventListener('click', () => { document.querySelector('#request-logs-page').hidden = true; document.querySelector('#home-page').hidden = false; });
 document.querySelector('#refresh-request-logs').addEventListener('click', () => refreshRequestLogs());
@@ -903,6 +1701,7 @@ window.addEventListener('languagechange', () => {
     // 语言切换后重新渲染动态卡片、状态和当前页面，避免必须重启应用。
     window.i18n?.apply();
     render();
+    renderCodexModels();
     updateHealth();
     if (statisticsVisible) renderStatistics();
     if (!document.querySelector('#request-logs-page').hidden) renderRequestLogs();
