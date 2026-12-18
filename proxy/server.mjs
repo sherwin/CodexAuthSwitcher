@@ -27,7 +27,7 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
     encodeCursorBoolResponse, decodeCursorBidiAppend, decodeCursorRunSseRequest,
     encodeCursorAgentText, encodeCursorAgentTurnEnded } from './cursor-connect.mjs';
 
-import { codeBuddyPrompt, codeBuddySettings, findCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
+import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
 
 const codeBuddySuffix = '.codebuddy.json';
 const maxBody = 32 * 1024 * 1024;
@@ -168,8 +168,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
     const metrics = { in_flight: 0, last_error: null, last_account: null, completed_requests: 0 };
     const controllers = new Set();
     const pendingRequests = new Set();
+    const pendingHandlers = new Set();
     let paused = false;
-    let closed = false;
+    let closing;
     let codexConnection = null;
     let configurationGeneration = 0;
     const notified = new Map();
@@ -249,6 +250,9 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
     }
 
     const server = http.createServer(async (request, response) => {
+        let finishHandler;
+        const handlerDone = new Promise(resolve => { finishHandler = resolve; });
+        pendingHandlers.add(handlerDone);
         let name;
         let active = false;
         let controller;
@@ -638,7 +642,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 }
                 if (url.pathname === '/admin/codebuddy') {
                     if (input.detect === true) {
-                        const cli_path = await findCodeBuddy(codeBuddySettings({}));
+                        const cli_path = await detectCodeBuddy();
                         sendJSON(response, 200, { ok: true, cli_path });
                         return;
                     }
@@ -1170,6 +1174,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             if (controller) controllers.delete(controller);
             if (active) metrics.in_flight--;
             if (finishRequest) { finishRequest(); pendingRequests.delete(pendingRequest); }
+            finishHandler();
+            pendingHandlers.delete(handlerDone);
         }
     });
     server.requestTimeout = 30000;
@@ -1182,13 +1188,15 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
     return { server, metrics, requestLog, notifyError: report, pause: () => {
         if (metrics.in_flight) throw new ProxyError('请等待正在进行的请求结束后再修改网络设置。', 'requests_in_flight', 409);
         paused = true;
-    }, close: async () => {
-        if (closed) return;
-        closed = true;
-        for (const controller of controllers) controller.abort();
-        server.closeAllConnections();
-        await new Promise(resolve => server.close(resolve));
-        await Promise.allSettled([...pendingRequests]);
+    }, close: () => {
+        // 并发或重复关闭共享同一个 Promise，避免后到调用提前返回导致清理竞态。
+        if (!closing) closing = (async () => {
+            for (const controller of controllers) controller.abort();
+            server.closeAllConnections();
+            await new Promise(resolve => server.close(resolve));
+            await Promise.allSettled([...pendingRequests, ...pendingHandlers]);
+        })();
+        return closing;
     } };
 }
 

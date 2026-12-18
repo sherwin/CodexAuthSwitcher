@@ -943,6 +943,7 @@ test('CodeBuddy requires a successful probe and stays outside automatic account 
     const cli = path.join(f.directory, 'codebuddy');
     await fs.writeFile(cli, [
         '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo "codebuddy fake 1.0.0"; exit 0; fi',
         'prompt=$(cat)',
         'if [ "$prompt" != "Reply with exactly OK" ]; then exit 1; fi',
         'printf \'%s\\n\' \'[{"type":"result","subtype":"success","result":"OK"}]\'',
@@ -979,4 +980,40 @@ test('CodeBuddy requires a successful probe and stays outside automatic account 
     assert.equal(stream.status, 200);
     assert.match(await stream.text(), /event: response\.completed/);
     assert.equal((await f.call('/v1/responses', { input: 'test', tools: [{ type: 'function', name: 'read' }] })).status, 400);
+});
+
+test('CodeBuddy resolves Node.js for a minimal PATH and reports a missing runtime', { skip: process.platform === 'win32' }, async t => {
+    const f = await gatewayFixture(t, async () => Response.json({ choices: [{ message: { content: 'existing upstream' } }] }));
+    const cli = path.join(f.directory, 'codebuddy-node');
+    await fs.writeFile(cli, [
+        '#!/usr/bin/env node',
+        'const fs = require("node:fs");',
+        'if (process.argv.includes("--version")) { process.stdout.write("fake-codebuddy 1.0.0\\n"); process.exit(0); }',
+        'const prompt = fs.readFileSync(0, "utf8");',
+        'if (prompt !== "Reply with exactly OK") process.exit(1);',
+        'process.stdout.write(JSON.stringify([{ type: "result", subtype: "success", result: "OK" }]) + "\\n");',
+    ].join('\n'), { mode: 0o700 });
+    const previous = { PATH: process.env.PATH, cli: process.env.AUTH_SWITCHER_CODEBUDDY_CLI, node: process.env.AUTH_SWITCHER_NODE_BIN };
+    const restore = (name, value) => {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+    };
+    t.after(() => {
+        restore('PATH', previous.PATH);
+        restore('AUTH_SWITCHER_CODEBUDDY_CLI', previous.cli);
+        restore('AUTH_SWITCHER_NODE_BIN', previous.node);
+    });
+    process.env.AUTH_SWITCHER_CODEBUDDY_CLI = cli;
+    process.env.AUTH_SWITCHER_NODE_BIN = process.execPath;
+    process.env.PATH = '/usr/bin:/bin';
+    assert.deepEqual(await (await f.call('/admin/codebuddy', { detect: true })).json(), { ok: true, cli_path: cli });
+    const config = { name: 'node-check.codebuddy.json', model: 'hy4flash', cli_path: cli, test: true };
+    assert.equal((await f.call('/admin/codebuddy', config)).status, 200);
+    process.env.AUTH_SWITCHER_NODE_BIN = path.join(f.directory, 'missing-node');
+    const detect = await f.call('/admin/codebuddy', { detect: true });
+    assert.equal(detect.status, 503);
+    assert.equal((await detect.json()).error.code, 'codebuddy_node_missing');
+    const check = await f.call('/admin/codebuddy', config);
+    assert.equal(check.status, 503);
+    assert.equal((await check.json()).error.code, 'codebuddy_node_missing');
 });

@@ -86,6 +86,8 @@ Web 管理默认端口为 `18889`，代理端口为 `18888`。使用前设置 `A
 | `AUTH_SWITCHER_AUTH_DIR` | 授权文件目录 |
 | `CODEX_HOME` | Codex 配置目录 |
 | `HTTPS_PROXY` | 上游 HTTP/HTTPS 代理 |
+| `AUTH_SWITCHER_CODEBUDDY_CLI` | CodeBuddy CLI 可执行文件路径 |
+| `AUTH_SWITCHER_NODE_BIN` | CodeBuddy CLI 使用的 Node.js 可执行文件路径 |
 | `AUTH_SWITCHER_DINGTALK_WEBHOOK` | 重要错误钉钉通知 |
 | `AUTH_SWITCHER_WEB_PASSWORD_FILE` | Web 管理密码文件 |
 | `AUTH_SWITCHER_WEB_PORT` | Web 管理端口 |
@@ -197,6 +199,8 @@ The web manager uses port `18889` and the proxy uses `18888` by default. Set `AU
 | `AUTH_SWITCHER_AUTH_DIR` | Authorization directory |
 | `CODEX_HOME` | Codex configuration directory |
 | `HTTPS_PROXY` | Upstream HTTP/HTTPS proxy |
+| `AUTH_SWITCHER_CODEBUDDY_CLI` | CodeBuddy CLI executable path |
+| `AUTH_SWITCHER_NODE_BIN` | Node.js executable path used by CodeBuddy CLI |
 | `AUTH_SWITCHER_DINGTALK_WEBHOOK` | DingTalk alerts for serious errors |
 | `AUTH_SWITCHER_WEB_PASSWORD_FILE` | Web manager password file |
 | `AUTH_SWITCHER_WEB_PORT` | Web manager port |

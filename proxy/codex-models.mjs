@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import TOML from '@iarna/toml';
 import { atomicWrite, locked, ProxyError } from './storage.mjs';
+import { workbuddyModels } from './workbuddy-models.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -342,6 +343,45 @@ async function mutateCatalog({ directory, codexHome }, mutate) {
     });
 }
 
+async function loadWorkBuddyBase(codexHome) {
+    const config = await readConfigDocument(codexHome);
+    const ref = catalogReference(config.parsed, codexHome);
+    const file = await readCatalogFile(ref.resolved);
+    if (file.data.models.length) return file.data.models[0];
+    const builtin = await loadBuiltinCatalog();
+    if (builtin.available && builtin.models.length)
+        return builtin.models.find(item => item.slug === 'gpt-6.2-sol') || builtin.models[0];
+    throw new ProxyError('没有可用的 Codex 模型骨架，无法生成 WorkBuddy 模型模板。', 'model_template_unavailable', 503);
+}
+
+const WORKBUDDY_REASONING_DESCRIPTIONS = {
+    low: 'Fast responses with lighter reasoning',
+    medium: 'Balances speed and reasoning depth for everyday tasks',
+    high: 'Greater reasoning depth for complex problems',
+    xhigh: 'Extra high reasoning depth for complex problems',
+    max: 'Maximum reasoning depth for the hardest problems',
+};
+
+function buildWorkBuddyEntry(base, model, index) {
+    return {
+        ...cloneJSON(base),
+        slug: model.slug,
+        display_name: model.display_name,
+        description: model.description,
+        prefer_websockets: false,
+        input_modalities: model.supports_images ? ['text', 'image'] : ['text'],
+        supports_image_detail_original: Boolean(model.supports_images),
+        supports_parallel_tool_calls: Boolean(model.supports_tools),
+        context_window: model.context_window,
+        max_context_window: model.max_context_window,
+        default_reasoning_level: model.default_reasoning_level,
+        supported_reasoning_levels: model.supported_reasoning_levels.map(effort => ({
+            effort, description: WORKBUDDY_REASONING_DESCRIPTIONS[effort] || effort })),
+        visibility: 'list',
+        priority: index + 10,
+    };
+}
+
 export async function codexModelsState({ codexHome }) {
     const config = await readConfigDocument(codexHome);
     const parsed = config.parsed || {};
@@ -376,6 +416,7 @@ export async function codexModelsState({ codexHome }) {
         catalog,
         builtin: { available: builtin.available, cli: builtin.cli, error: builtin.error || null,
             count: builtin.models.length, models: builtin.available ? builtin.models.map(summarizeModel) : [] },
+        workbuddy: { count: workbuddyModels.length, models: workbuddyModels.map(summarizeModel) },
     };
 }
 
@@ -395,6 +436,11 @@ export async function getCodexModelEntry({ codexHome }, source, slug) {
         const entry = file.data.models.find(item => item.slug === slug);
         if (!entry) throw new ProxyError('未找到该模型条目。', 'model_not_found', 404);
         return cloneJSON(entry);
+    }
+    if (source === 'workbuddy') {
+        const index = workbuddyModels.findIndex(item => item.slug === slug);
+        if (index < 0) throw new ProxyError('未找到该 WorkBuddy 模型模板。', 'model_not_found', 404);
+        return buildWorkBuddyEntry(await loadWorkBuddyBase(codexHome), workbuddyModels[index], index);
     }
     throw new ProxyError('不支持的模型来源。', 'invalid_source', 400);
 }

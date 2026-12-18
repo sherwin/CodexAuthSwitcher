@@ -113,3 +113,8 @@ dialog{width:min(460px,calc(100vw - 32px));margin:auto;padding:0;border:1px soli
 .model-json summary{font-size:11px}
 .model-json pre{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:10px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#c5d4e8;margin:8px 0 0}
 @media(max-width:700px){.codex-model-card{flex-direction:column}.codex-model-actions{justify-content:flex-start}}
+/* 二级页返回按钮固定悬浮在左上角，与右上角功能工具栏保持同一视觉层级。 */
+.desktop-app .page-back{position:fixed;top:16px;left:24px;z-index:30;display:inline-flex;align-items:center;gap:4px;padding:11px 13px;border:1px solid #29374b;border-radius:10px;background:#131b28ee;box-shadow:0 8px 24px #0005;backdrop-filter:blur(10px);color:#dde6f4;font-size:11px;line-height:1}
+.desktop-app .page-back:hover{background:#202b3d;color:#fff}
+.desktop-app #request-logs-page .page-toolbar-actions,.desktop-app #statistics-page .statistics-toolbar{max-width:calc(100vw - 176px)}
+@media(max-width:850px){.desktop-app .page-back{top:12px;left:16px;padding:10px 11px}.desktop-app #request-logs-page .page-toolbar-actions,.desktop-app #statistics-page .statistics-toolbar{max-width:calc(100vw - 156px)}}

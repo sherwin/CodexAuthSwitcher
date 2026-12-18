@@ -570,6 +570,10 @@ function codexModelTemplateGroups(state) {
         groups.push({ label: '当前模型目录', options: state.catalog.models.map(model => ({ source: 'catalog', slug: model.slug,
             label: `${model.display_name || model.slug} (${model.slug})` })) });
     }
+    if (state?.workbuddy?.models?.length) {
+        groups.push({ label: 'WorkBuddy 模型', options: state.workbuddy.models.map(model => ({ source: 'workbuddy', slug: model.slug,
+            label: `${model.display_name || model.slug} (${model.slug})` })) });
+    }
     return groups;
 }
 function fillCodexModelTemplateSelect(groups) {

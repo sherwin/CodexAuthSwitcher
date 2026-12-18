@@ -57,7 +57,7 @@
       <label>账号名称<input id="codebuddy-name" required maxlength="100"></label>
       <label>模型<input id="codebuddy-model" required maxlength="200" value="hy4flash"></label>
       <label>CLI 路径（可选）<input id="codebuddy-path" maxlength="4096" spellcheck="false"></label>
-      <p class="muted">在代理所在机器的终端运行 CodeBuddy CLI 并登录。点击「检测 CLI 安装」查找 CLI。也可以通过服务环境变量 AUTH_SWITCHER_CODEBUDDY_CLI 指定路径。</p>
+      <p class="muted">在代理所在机器的终端运行 CodeBuddy CLI 并登录。点击「检测 CLI 安装」查找 CLI。也可以通过服务环境变量 AUTH_SWITCHER_CODEBUDDY_CLI 指定路径，或用 AUTH_SWITCHER_NODE_BIN 指定 Node.js 路径。</p>
       <p id="codebuddy-status" class="card-status" role="status"></p>
       <div class="actions">
         <button id="cancel-codebuddy" type="button">取消</button>
@@ -132,9 +132,9 @@
     </section>
   </section>
   </div>
-  <section id="request-logs-page" hidden aria-labelledby="request-logs-title"><header><div><button id="back-from-logs" class="text-button">← 返回账号</button><h1 id="request-logs-title">请求记录</h1><p class="muted">请求与返回体都会保存；点击记录查看详情。</p></div><div class="actions page-toolbar-actions"><select id="request-log-filter" aria-label="筛选错误类型"><option value="all">全部记录</option><option value="errors">仅失败</option><option value="capacity">容量错误</option><option value="network">网络/断开错误</option></select><button id="refresh-request-logs">刷新记录</button></div></header><div class="request-logs-layout"><div><div id="request-logs-list" class="request-logs-list"></div><div class="request-logs-pagination"><button id="request-logs-prev">上一页</button><span id="request-logs-page-label">第 1 / 1 页</span><input id="request-logs-page-input" type="number" min="1" value="1"><button id="request-logs-go">跳转</button><button id="request-logs-next">下一页</button></div></div><section id="request-log-detail" class="card request-log-detail"><div class="list-heading"><h2 id="request-log-detail-title">记录详情</h2><button id="close-request-log-detail" class="text-button">清空</button></div><p id="request-log-detail-meta" class="muted">从左侧选择一条记录。</p><h3>请求体</h3><pre id="request-log-request-body">(未选择记录)</pre><h3>返回体</h3><pre id="request-log-response-body">(未选择记录)</pre></section></div></section>
+  <section id="request-logs-page" hidden aria-labelledby="request-logs-title"><header><div><button id="back-from-logs" class="text-button page-back">← 返回账号</button><h1 id="request-logs-title">请求记录</h1><p class="muted">请求与返回体都会保存；点击记录查看详情。</p></div><div class="actions page-toolbar-actions"><select id="request-log-filter" aria-label="筛选错误类型"><option value="all">全部记录</option><option value="errors">仅失败</option><option value="capacity">容量错误</option><option value="network">网络/断开错误</option></select><button id="refresh-request-logs">刷新记录</button></div></header><div class="request-logs-layout"><div><div id="request-logs-list" class="request-logs-list"></div><div class="request-logs-pagination"><button id="request-logs-prev">上一页</button><span id="request-logs-page-label">第 1 / 1 页</span><input id="request-logs-page-input" type="number" min="1" value="1"><button id="request-logs-go">跳转</button><button id="request-logs-next">下一页</button></div></div><section id="request-log-detail" class="card request-log-detail"><div class="list-heading"><h2 id="request-log-detail-title">记录详情</h2><button id="close-request-log-detail" class="text-button">清空</button></div><p id="request-log-detail-meta" class="muted">从左侧选择一条记录。</p><h3>请求体</h3><pre id="request-log-request-body">(未选择记录)</pre><h3>返回体</h3><pre id="request-log-response-body">(未选择记录)</pre></section></div></section>
   <section id="statistics-page" hidden aria-labelledby="statistics-title">
-    <header><div><button id="back-home" class="text-button">← 返回账号</button><h1 id="statistics-title">Token 用量</h1><p id="statistics-day" class="muted"></p></div>
+    <header><div><button id="back-home" class="text-button page-back">← 返回账号</button><h1 id="statistics-title">Token 用量</h1><p id="statistics-day" class="muted"></p></div>
     </header>
     <div class="statistics-toolbar toolbar-actions">
       <div id="statistics-period" class="period-switch" role="group" aria-label="统计周期">

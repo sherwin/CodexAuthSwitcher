@@ -6,7 +6,57 @@ import { promisify } from 'node:util';
 import { ProxyError } from './storage.mjs';
 
 const execute = promisify(execFile);
+const isWindows = process.platform === 'win32';
+const nodeMissingMessage = '找不到 CodeBuddy CLI 所需的 Node.js 运行时。';
+const nodeMissingPattern = /env: node: No such file or directory|node: command not found|node is not recognized/i;
 export const isCodeBuddy = record => record?.provider === 'codebuddy-cli';
+
+async function executableFile(file) {
+    try {
+        await fs.access(file, fs.constants.X_OK);
+        return (await fs.stat(file)).isFile();
+    } catch { return false; }
+}
+
+function nodeMissing() {
+    return new ProxyError(nodeMissingMessage, 'codebuddy_node_missing', 503);
+}
+
+// 打包应用由 Finder/open 启动时 PATH 只有系统最小目录，需要补齐本机 Node.js 所在目录。
+async function nodeDirectories() {
+    const directories = [];
+    const override = process.env.AUTH_SWITCHER_NODE_BIN;
+    if (override) {
+        if (!path.isAbsolute(override) || !(await executableFile(override))) throw nodeMissing();
+        directories.push(path.dirname(override));
+    }
+    const home = os.homedir();
+    directories.push(path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin',
+        path.join(home, '.volta', 'bin'), path.join(home, '.fnm', 'current', 'bin'));
+    const nvm = path.join(home, '.nvm', 'versions', 'node');
+    const versions = await fs.readdir(nvm, { withFileTypes: true }).catch(() => []);
+    for (const entry of versions.filter(item => item.isDirectory()).map(item => item.name).sort().reverse())
+        directories.push(path.join(nvm, entry, 'bin'));
+    return [...new Set(directories)];
+}
+
+async function findNode(env) {
+    for (const directory of (env.PATH || '').split(path.delimiter)) {
+        if (path.isAbsolute(directory) && await executableFile(path.join(directory, 'node'))) return true;
+    }
+    return false;
+}
+
+// 返回可找到 node 的子进程环境，供 CodeBuddy CLI 的 `#!/usr/bin/env node` 入口使用。
+export async function codeBuddyEnvironment() {
+    const env = { ...process.env };
+    if (isWindows) return env;
+    const directories = await nodeDirectories();
+    const current = (env.PATH || '').split(path.delimiter).filter(Boolean);
+    env.PATH = [...new Set([...directories, ...current])].join(path.delimiter);
+    if (!await findNode(env)) throw nodeMissing();
+    return env;
+}
 
 export function codeBuddySettings(input) {
     const model = typeof input.model === 'string' ? input.model.trim() : '';
@@ -38,26 +88,43 @@ export async function findCodeBuddy(config) {
     throw new ProxyError('找不到已配置的 CodeBuddy CLI。', 'codebuddy_cli_missing', 503);
 }
 
+// 检测阶段实际执行一次 CLI，提前暴露缺 Node.js 运行时或入口不可执行的问题。
+export async function detectCodeBuddy() {
+    const command = await findCodeBuddy(codeBuddySettings({}));
+    const env = await codeBuddyEnvironment();
+    try {
+        await execute(command, ['--version'], { env, timeout: 15000, maxBuffer: 64 * 1024, windowsHide: true });
+    } catch (error) {
+        const output = [error?.stdout, error?.stderr, error?.message].filter(Boolean).join('\n');
+        if (nodeMissingPattern.test(output)) throw nodeMissing();
+        throw new ProxyError('CodeBuddy CLI 无法执行，请检查安装。', 'codebuddy_cli_unusable', 503);
+    }
+    return command;
+}
+
 export async function runCodeBuddy(config, prompt, signal) {
     if (!prompt.trim() || Buffer.byteLength(prompt) > 1024 * 1024)
         throw new ProxyError('CodeBuddy 文本为空或超出大小限制。', 'invalid_codebuddy_prompt', 400);
     const command = await findCodeBuddy(config);
+    const env = await codeBuddyEnvironment();
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'auth-switcher-codebuddy-'));
-    let stdout, stderr, failed = false;
+    let stdout, stderr, failed = false, failure;
     try {
         const request = execute(command, ['--model', config.model, '--tools', '',
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-session-persistence', '--output-format', 'json', '--print'],
-        { cwd, signal, timeout: 90000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+        { cwd, env, signal, timeout: 90000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
         request.child.stdin.on('error', () => {});
         request.child.stdin.end(prompt);
         ({ stdout, stderr } = await request);
     } catch (error) {
         signal?.throwIfAborted();
+        failure = error;
         ({ stdout, stderr } = error);
         failed = true;
     } finally {
         await fs.rm(cwd, { recursive: true, force: true });
     }
+    if (failed && nodeMissingPattern.test([stderr, stdout, failure?.message].join('\n'))) throw nodeMissing();
     let result;
     try {
         const events = JSON.parse(stdout);

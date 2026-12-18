@@ -269,6 +269,48 @@ process.stdout.write(JSON.stringify([
     await assertProxyError(getCodexModelEntry(fixture.options, 'builtin', 'missing'), 'model_not_found', 404);
 });
 
+test('WorkBuddy model templates copy WorkBuddy metadata onto a Codex entry skeleton', async t => {
+    const fixture = await setup(t, { config: 'model = "deepseek-flash"\nmodel_catalog_json = "models.json"\n', catalog: { models: [sampleEntry()] } });
+    const state = await codexModelsState(fixture.options);
+    assert.equal(state.workbuddy.count, 21);
+    assert.deepEqual(state.workbuddy.models.slice(0, 3).map(model => model.slug), ['fast-model', 'balanced-model', 'deep-model']);
+    assert.ok(state.workbuddy.models.some(model => model.slug === 'mimo-v2.6-pro'));
+    const entry = await getCodexModelEntry(fixture.options, 'workbuddy', 'minimax-m4');
+    assert.equal(entry.slug, 'minimax-m4');
+    assert.equal(entry.display_name, 'MiniMax-M4');
+    assert.equal(entry.context_window, 300000);
+    assert.equal(entry.max_context_window, 1000000);
+    assert.equal(entry.default_reasoning_level, 'high');
+    assert.deepEqual(entry.supported_reasoning_levels.map(level => level.effort), ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(entry.input_modalities, ['text', 'image']);
+    assert.equal(entry.supports_parallel_tool_calls, true);
+    assert.equal(entry.base_instructions, 'You are a test model.');
+    assert.match(entry.description, /MiniMax/);
+    const hy4 = await getCodexModelEntry(fixture.options, 'workbuddy', 'hy4flash-free');
+    assert.equal(hy4.max_context_window, 960000);
+    assert.deepEqual(hy4.supported_reasoning_levels.map(level => level.effort), ['high']);
+    await assertProxyError(getCodexModelEntry(fixture.options, 'workbuddy', 'missing-model'), 'model_not_found', 404);
+
+    if (process.platform === 'win32') return;
+    const auto = await setup(t, { config: 'model = "fake-one"\n' });
+    const script = path.join(auto.directory, 'fake-codex');
+    await fs.writeFile(script, `#!/usr/bin/env node
+process.stdout.write(JSON.stringify([
+    { slug: 'fake-one', display_name: 'Fake One', base_instructions: 'Builtin base instructions', model_messages: { instructions_template: 'Builtin template' } },
+]));
+`);
+    await fs.chmod(script, 0o755);
+    const previous = process.env.AUTH_SWITCHER_CODEX_CLI;
+    process.env.AUTH_SWITCHER_CODEX_CLI = script;
+    t.after(() => {
+        if (previous === undefined) delete process.env.AUTH_SWITCHER_CODEX_CLI;
+        else process.env.AUTH_SWITCHER_CODEX_CLI = previous;
+    });
+    const fallback = await getCodexModelEntry(auto.options, 'workbuddy', 'glm-5.4');
+    assert.equal(fallback.base_instructions, 'Builtin base instructions');
+    assert.equal(fallback.display_name, 'GLM-5.4');
+});
+
 test('LAN web exposes codex model routes with structured errors', async t => {
     const f = await webFixture();
     t.after(() => f.close());
