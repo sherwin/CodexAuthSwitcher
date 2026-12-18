@@ -735,6 +735,30 @@ test('DeepSeek configuration saves, edits without exposing keys, validates selec
     assert.equal((await readJSON(path.join(f.directory, 'proxy.json'))).selected_file, 'a.json');
 });
 
+test('switching or editing the active fixed-model account syncs the Codex current model', async t => {
+    const f = await gatewayFixture(t, async () => Response.json({ data: [] }));
+    await fs.writeFile(path.join(f.directory, 'config.toml'),
+        'model = "base-model"\nmodel_catalog_json = "models.json"\n');
+    await writeJSON(path.join(f.directory, 'models.json'), { models: [{ slug: 'base-model', display_name: 'Base Model' }] });
+    await writeJSON(path.join(f.auth, 'deepseek.json'), { provider: 'deepseek', base_url: 'https://api.deepseek.com',
+        DEEPSEEK_API_KEY: 'sk-test', fixed_model: 'glm-5.4' });
+    const selected = await f.call('/admin/select', { name: 'deepseek.json' });
+    assert.equal(selected.status, 200);
+    assert.deepEqual((await selected.json()).codex_model,
+        { synced: true, changed: true, model: 'glm-5.4', mode: 'custom', added: true, mode_changed: false });
+    assert.match(await fs.readFile(path.join(f.directory, 'config.toml'), 'utf8'), /^model = "glm-5.4"$/m);
+    const catalog = JSON.parse(await fs.readFile(path.join(f.directory, 'models.json'), 'utf8'));
+    assert.deepEqual(catalog.models.map(model => model.slug), ['base-model', 'glm-5.4']);
+    const second = await f.call('/admin/select', { name: 'deepseek.json' });
+    assert.deepEqual((await second.json()).codex_model, { synced: true, changed: false, model: 'glm-5.4' });
+    const edit = await f.call('/admin/deepseek', { name: 'deepseek.json', base_url: 'https://api.deepseek.com',
+        fixed_model: 'hy4flash-free', api_key: '', edit: true });
+    assert.equal(edit.status, 200);
+    assert.deepEqual((await edit.json()).codex_model,
+        { synced: true, changed: true, model: 'hy4flash-free', mode: 'custom', added: true, mode_changed: false });
+    assert.match(await fs.readFile(path.join(f.directory, 'config.toml'), 'utf8'), /^model = "hy4flash-free"$/m);
+});
+
 test('DeepSeek selection detects configuration edits during validation', async t => {
     let f;
     f = await gatewayFixture(t, async () => {

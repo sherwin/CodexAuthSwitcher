@@ -147,6 +147,21 @@
         '修改模型配置后需重启 Codex 或新建会话生效；删除当前使用的模型前请先切换其他模型。': 'Restart Codex or start a new session after changing model settings; switch to another model before deleting the current one.',
         '模板来源': 'Template source',
         'WorkBuddy 模型': 'WorkBuddy models',
+        '导入全部 WorkBuddy 模型': 'Import all WorkBuddy models',
+        '可提供的模型': 'Available models',
+        '代理实际模型：': 'Proxy model: ', '代理实际模型': 'Proxy model',
+        '补齐为自定义模型并设为当前': 'Add to custom catalog and set as current',
+        '切换到可用模型': 'Switch to an available model',
+        '当前使用的模型不能删除，请先切换其他模型。': 'The current model cannot be deleted. Switch to another model first.',
+        '将全部 WorkBuddy 模型导入当前自定义模型目录（已存在的会跳过）。继续？': 'Import all WorkBuddy models into the current custom model catalog (existing entries are skipped). Continue?',
+        'WorkBuddy 模型已全部存在，无需重复导入。': 'All WorkBuddy models already exist; nothing to import.',
+        'Codex 模型未同步：': 'Codex model not synced: ',
+        '目标模型不在当前自定义模型目录中，请先补充模型条目后再切换。': 'The target model is not in the current custom model catalog. Add the model entry before switching.',
+        '目标模型不在 Codex 内置模型清单中，请切换为自定义模型目录并补充该模型。': 'The target model is not in the Codex built-in model list. Switch to a custom model catalog and add the model.',
+        '目标模型不在当前模型清单中，请先新增模型条目或使用模板创建。': 'The target model is not in the current model list. Add a model entry or create one from a template first.',
+        '没有可用的 Codex 模型骨架，无法生成模型条目。': 'No Codex model skeleton is available to generate a model entry.',
+        '该模型是 Codex 当前使用的模型，请先切换其他模型再删除。': 'This model is the current Codex model. Switch to another model before deleting it.',
+        'Codex 模型同步失败。': 'Codex model sync failed.',
         '未找到该 WorkBuddy 模型模板。': 'The WorkBuddy model template was not found.',
         '没有可用的 Codex 模型骨架，无法生成 WorkBuddy 模型模板。': 'No Codex model skeleton is available to build the WorkBuddy model template.',
         '新增模型会复制所选条目作为骨架并保留全部字段，可在下方逐项修改。': 'A new model copies the selected entry as a skeleton and keeps all fields; edit them below.',
@@ -260,6 +275,12 @@
             .replace(/^读取模型配置失败：(.+)$/, 'Failed to load model configuration: $1')
             .replace(/^读取 Codex 内置模型清单失败：/g, 'Failed to read the Codex built-in model catalog: ')
             .replace(/^当前模型 (.+) 不在自定义模型目录中，Codex 可能无法使用该模型。$/, 'Current model $1 is not in the custom model catalog; Codex may not be able to use it.')
+            .replace(/^当前模型 (.+) 不在 Codex 内置模型清单中，无法在当前模式下使用。$/, 'Current model $1 is not in the Codex built-in model list and cannot be used in the current mode.')
+            .replace(/^当前模型 (.+) 不在 Codex 内置模型清单中，请先切换到内置模型再切换为自动模式。$/, 'Current model $1 is not in the Codex built-in model list. Switch to a built-in model before switching to auto mode.')
+            .replace(/^已同步 Codex 当前模型为 (.+)。$/, 'Synced the current Codex model to $1.')
+            .replace(/^已补齐模型 (.+) 到自定义模型目录并设为当前，请重启 Codex 或新建会话生效。$/, 'Added model $1 to the custom model catalog and set it as current. Restart Codex or start a new session to apply.')
+            .replace(/^已导入 (\d+) 个 WorkBuddy 模型到自定义模型目录，请重启 Codex 或新建会话生效。$/, 'Imported $1 WorkBuddy model(s) into the custom model catalog. Restart Codex or start a new session to apply.')
+            .replace(/^已导入 (\d+) 个 WorkBuddy 模型到模型目录；当前为自动模式，请切换为自定义模型目录后使用。$/, 'Imported $1 WorkBuddy model(s) into the model catalog. Auto mode is active; switch to the custom model catalog to use them.')
             .replace(/^切换为自定义模型目录会把 model_catalog_json 写回 config.toml，并让 Codex 读取：(.+)。继续？$/, 'Switching to the custom model catalog writes model_catalog_json back to config.toml and makes Codex read: $1. Continue?')
             .replace(/^已切换 Codex 模型为 (.+)，请重启 Codex 或新建会话生效。$/, 'Switched Codex model to $1. Restart Codex or start a new session to apply.')
             .replace(/^已新增模型 (.+)。$/, 'Added model $1.')

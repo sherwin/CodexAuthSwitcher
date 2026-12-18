@@ -13,7 +13,7 @@ import { defaultDirectory, initialize, readJSON, writeJSON, locked, accountPath,
 import { Credentials, upstream, isDeepSeek, deepSeekSettings, claims, responseError, syncActive } from './credentials.mjs';
 import { configure, configureCustom, configureAuthFile, unconfigure, restore, inspectConfiguration } from './config.mjs';
 import { codexModelsState, getCodexModelEntry, setCodexModel, setModelCatalogMode,
-    createCodexModel, updateCodexModel, deleteCodexModel } from './codex-models.mjs';
+    createCodexModel, updateCodexModel, deleteCodexModel, ensureAndSwitchModel, importWorkBuddyModels } from './codex-models.mjs';
 import { isLoopback, isPrivateAddress, lanAddresses } from './network.mjs';
 import { collectResponse } from './responses.mjs';
 import { eventObserver } from './sse.mjs';
@@ -195,6 +195,25 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             const data = await result.json();
             if (!result.ok || data.errcode !== 0) metrics.last_error.notification = 'DingTalk delivery failed';
         } catch { metrics.last_error.notification = 'DingTalk delivery failed'; }
+    }
+
+    // 固定模型账号切换/保存后，尽量把 Codex 当前模型同步为账号实际模型；失败不阻塞账号操作。
+    async function syncCodexModelForAccount(record) {
+        let model = null;
+        if (isCodeBuddy(record)) model = codeBuddySettings(record).model;
+        else if (isDeepSeek(record)) model = deepSeekSettings(record).fixed_model || null;
+        if (!model) return { synced: false, reason: 'no_fixed_model' };
+        const before = await codexModelsState({ directory, codexHome });
+        if (!before.configExists) return { synced: false, reason: 'config_missing', model };
+        if (before.model === model && !before.modelIssue) return { synced: true, changed: false, model };
+        try {
+            const result = await ensureAndSwitchModel({ directory, codexHome }, model);
+            return { synced: true, changed: true, model, mode: result.mode, added: result.added,
+                mode_changed: result.modeChanged };
+        } catch (error) {
+            return { synced: false, model, code: error.code || 'codex_model_sync_failed',
+                error: error.message || 'Codex 模型同步失败。' };
+        }
     }
 
     async function selectedRecord(name) {
@@ -606,7 +625,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 sendJSON(response, 200, { ok: result.matches, config: result }); return;
             }
             if (url.pathname === '/admin/codex-models' && request.method === 'GET') {
-                sendJSON(response, 200, await codexModelsState({ codexHome })); return;
+                sendJSON(response, 200, await codexModelsState({ directory, codexHome })); return;
             }
             if (url.pathname === '/admin/priority' && request.method === 'GET') {
                 const entries = await priorityEntries(state);
@@ -679,10 +698,15 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                             await writeJSON(file, settings);
                         });
                     }
-                    sendJSON(response, 200, { ok: true, name });
+                    let codeBuddyCodexModel = null;
+                    if (input.test !== true && state.selected_file === name)
+                        codeBuddyCodexModel = await syncCodexModelForAccount(settings);
+                    sendJSON(response, 200, { ok: true, name,
+                        ...(codeBuddyCodexModel ? { codex_model: codeBuddyCodexModel } : {}) });
                     return;
                 }
                 if (url.pathname === '/admin/deepseek') {
+                    let saved;
                     await locked(path.join(directory, 'state.mutex'), async () => {
                         const latest = await readJSON(statePath);
                         const file = accountPath(latest, name);
@@ -696,10 +720,12 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         const settings = deepSeekSettings({ base_url: input.base_url, fixed_model: input.fixed_model,
                             api_key: input.edit === true && input.api_key === ''
                                 ? previous.DEEPSEEK_API_KEY ?? previous.api_key : input.api_key });
-                        await writeJSON(file, { provider: 'deepseek', base_url: settings.base_url,
-                            DEEPSEEK_API_KEY: settings.api_key, fixed_model: String(input.fixed_model || '').trim() });
+                        saved = { provider: 'deepseek', base_url: settings.base_url,
+                            DEEPSEEK_API_KEY: settings.api_key, fixed_model: String(input.fixed_model || '').trim() };
+                        await writeJSON(file, saved);
                     });
-                    sendJSON(response, 200, { ok: true, name });
+                    const deepSeekCodexModel = state.selected_file === name ? await syncCodexModelForAccount(saved) : null;
+                    sendJSON(response, 200, { ok: true, name, ...(deepSeekCodexModel ? { codex_model: deepSeekCodexModel } : {}) });
                     return;
                 }
                 if (url.pathname === '/admin/custom') {
@@ -741,7 +767,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         await writeJSON(statePath, latest);
                     });
                     metrics.last_error = null;
-                    sendJSON(response, 200, { ok: true, selected_file: name });
+                    const selectedCodexModel = await syncCodexModelForAccount(selected);
+                    sendJSON(response, 200, { ok: true, selected_file: name, codex_model: selectedCodexModel });
                     return;
                 }
                 if (url.pathname === '/admin/usage') { sendJSON(response, 200, await usage(name)); return; }
@@ -780,7 +807,10 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 }
                 if (url.pathname === '/admin/codex-models') {
                     const options = { directory, codexHome };
+                    let modelResult = null;
                     if (input.action === 'switch-model') await setCodexModel(options, input.model);
+                    else if (input.action === 'ensure-model') modelResult = await ensureAndSwitchModel(options, input.model);
+                    else if (input.action === 'import-workbuddy') modelResult = await importWorkBuddyModels(options);
                     else if (input.action === 'set-mode') await setModelCatalogMode(options, input.mode);
                     else if (input.action === 'create-model') await createCodexModel(options, input.entry);
                     else if (input.action === 'update-model') await updateCodexModel(options, input.slug, input.entry);
@@ -790,7 +820,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         sendJSON(response, 200, { ok: true, entry });
                         return;
                     } else throw new ProxyError('不支持的模型操作。', 'invalid_action', 400);
-                    sendJSON(response, 200, { ok: true, ...(await codexModelsState(options)) });
+                    sendJSON(response, 200, { ok: true, ...(modelResult ? { model_result: modelResult } : {}),
+                        ...(await codexModelsState({ directory, codexHome })) });
                     return;
                 }
             }

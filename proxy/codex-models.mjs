@@ -343,15 +343,62 @@ async function mutateCatalog({ directory, codexHome }, mutate) {
     });
 }
 
+async function modelBase(codexHome, catalogModels = null) {
+    let models = catalogModels;
+    if (!models) {
+        const config = await readConfigDocument(codexHome);
+        const ref = catalogReference(config.parsed, codexHome);
+        models = (await readCatalogFile(ref.resolved)).data.models;
+    }
+    if (models.length) return models[0];
+    const builtin = await loadBuiltinCatalog();
+    if (builtin.available && builtin.models.length)
+        return builtin.models.find(item => item.slug === 'gpt-6.2-sol') || builtin.models[0];
+    throw new ProxyError('没有可用的 Codex 模型骨架，无法生成模型条目。', 'model_template_unavailable', 503);
+}
+
 async function loadWorkBuddyBase(codexHome) {
     const config = await readConfigDocument(codexHome);
     const ref = catalogReference(config.parsed, codexHome);
     const file = await readCatalogFile(ref.resolved);
-    if (file.data.models.length) return file.data.models[0];
-    const builtin = await loadBuiltinCatalog();
-    if (builtin.available && builtin.models.length)
-        return builtin.models.find(item => item.slug === 'gpt-6.2-sol') || builtin.models[0];
-    throw new ProxyError('没有可用的 Codex 模型骨架，无法生成 WorkBuddy 模型模板。', 'model_template_unavailable', 503);
+    return modelBase(codexHome, file.data.models);
+}
+
+// 读取当前代理出口账号；固定模型账号返回其实际模型，OpenAI/透传账号返回 null。
+async function selectedAccountInfo(directory) {
+    if (!directory) return null;
+    let state;
+    try { state = JSON.parse(await fs.readFile(path.join(directory, 'proxy.json'), 'utf8')); }
+    catch { return null; }
+    const name = typeof state.selected_file === 'string' && state.selected_file ? state.selected_file : '';
+    const authDirectory = typeof state.auth_directory === 'string' ? state.auth_directory : '';
+    if (!name || !authDirectory) return null;
+    let record;
+    try { record = JSON.parse(await fs.readFile(path.join(authDirectory, name), 'utf8')); }
+    catch { return null; }
+    if (record.provider === 'codebuddy-cli') {
+        return { name, provider: 'codebuddy-cli',
+            model: typeof record.model === 'string' && record.model.trim() ? record.model.trim() : 'hy4flash' };
+    }
+    if (record.provider === 'deepseek' || typeof record.DEEPSEEK_API_KEY === 'string') {
+        const fixed = record.fixed_model == null ? '' : String(record.fixed_model).trim();
+        return { name, provider: 'deepseek', model: fixed || null };
+    }
+    return { name, provider: 'openai', model: null };
+}
+
+function providerModelSummaries(account, catalog, builtin) {
+    const models = workbuddyModels.map(item => ({ ...summarizeModel(item), source: 'workbuddy' }));
+    if (account?.model && !models.some(item => item.slug === account.model)) {
+        const known = catalog.models.find(item => item.slug === account.model) ||
+            (builtin.available ? builtin.models.find(item => item.slug === account.model) : null);
+        const summary = known ? summarizeModel(known) : {
+            slug: account.model, display_name: account.model,
+            description: account.provider === 'deepseek' ? 'DeepSeek 固定模型' : '账号固定模型',
+        };
+        models.push({ ...summarizeModel(summary), source: account.provider });
+    }
+    return models;
 }
 
 const WORKBUDDY_REASONING_DESCRIPTIONS = {
@@ -382,7 +429,30 @@ function buildWorkBuddyEntry(base, model, index) {
     };
 }
 
-export async function codexModelsState({ codexHome }) {
+async function materializeModelEntry(codexHome, slug, { catalogModels, builtin, account }) {
+    const index = workbuddyModels.findIndex(item => item.slug === slug);
+    if (index >= 0) {
+        const base = await modelBase(codexHome, catalogModels);
+        return { entry: buildWorkBuddyEntry(base, workbuddyModels[index], index), source: 'workbuddy' };
+    }
+    if (builtin.available) {
+        const match = builtin.models.find(item => item.slug === slug);
+        if (match) return { entry: cloneJSON(match), source: 'builtin' };
+    }
+    if (account?.model === slug) {
+        const base = await modelBase(codexHome, catalogModels);
+        const entry = cloneJSON(base);
+        entry.slug = slug;
+        entry.display_name = slug;
+        entry.description = account.provider === 'deepseek' ? 'DeepSeek 固定模型' : '账号固定模型';
+        entry.visibility = 'list';
+        if (!Number.isFinite(entry.priority)) entry.priority = 10;
+        return { entry, source: account.provider };
+    }
+    return null;
+}
+
+export async function codexModelsState({ directory, codexHome }) {
     const config = await readConfigDocument(codexHome);
     const parsed = config.parsed || {};
     const model = typeof parsed.model === 'string' ? parsed.model : '';
@@ -408,6 +478,23 @@ export async function codexModelsState({ codexHome }) {
         catalog.error = 'catalog_missing';
     }
     const builtin = await loadBuiltinCatalog();
+    const account = await selectedAccountInfo(directory);
+    let modelIssue = null;
+    if (config.text !== null && model) {
+        const activeKnown = mode === 'custom' ? (catalog.valid || catalog.error === 'catalog_missing') : builtin.available;
+        const activeModels = mode === 'custom'
+            ? (catalog.valid ? catalog.models : [])
+            : (builtin.available ? builtin.models : []);
+        if (activeKnown && !activeModels.some(item => item.slug === model)) {
+            const materializable = workbuddyModels.some(item => item.slug === model) ||
+                (builtin.available && builtin.models.some(item => item.slug === model)) ||
+                (account?.model === model) ||
+                (catalog.valid && catalog.models.some(item => item.slug === model));
+            const fallback = activeModels.find(item => item.slug !== model)?.slug || null;
+            modelIssue = { code: mode === 'custom' ? 'model_not_in_catalog' : 'model_not_in_builtin',
+                model, canEnsure: materializable, canSwitch: Boolean(fallback), fallbackModel: fallback };
+        }
+    }
     return {
         configExists: config.text !== null,
         model,
@@ -417,6 +504,10 @@ export async function codexModelsState({ codexHome }) {
         builtin: { available: builtin.available, cli: builtin.cli, error: builtin.error || null,
             count: builtin.models.length, models: builtin.available ? builtin.models.map(summarizeModel) : [] },
         workbuddy: { count: workbuddyModels.length, models: workbuddyModels.map(summarizeModel) },
+        account,
+        accountModel: account?.model || null,
+        providerModels: providerModelSummaries(account, catalog, builtin),
+        modelIssue,
     };
 }
 
@@ -450,9 +541,103 @@ export async function setCodexModel({ directory, codexHome }, model) {
     return locked(path.join(directory, 'state.mutex'), async () => {
         const config = await readConfigDocument(codexHome);
         if (config.text === null) throw new ProxyError('未找到 Codex config.toml，请先应用 Codex 连接模式。', 'config_missing', 409);
+        const parsed = config.parsed || {};
+        const ref = catalogReference(parsed, codexHome);
+        const mode = ref.configured ? 'custom' : 'auto';
+        if (mode === 'custom') {
+            const file = await readCatalogFile(ref.resolved);
+            if (!file.data.models.some(item => item.slug === model))
+                throw new ProxyError('目标模型不在当前自定义模型目录中，请先补充模型条目后再切换。', 'model_not_in_catalog', 409);
+        } else {
+            const builtin = await loadBuiltinCatalog();
+            if (builtin.available && builtin.models.length && !builtin.models.some(item => item.slug === model))
+                throw new ProxyError('目标模型不在 Codex 内置模型清单中，请切换为自定义模型目录并补充该模型。', 'model_not_in_catalog', 409);
+        }
         const next = setTopLevelKey(config.text, 'model', JSON.stringify(model));
         if (next !== config.text) await atomicWrite(config.configPath, next);
         return { model };
+    });
+}
+
+export async function ensureAndSwitchModel({ directory, codexHome }, model) {
+    validateModelSlug(model);
+    return locked(path.join(directory, 'state.mutex'), async () => {
+        const config = await readConfigDocument(codexHome);
+        if (config.text === null) throw new ProxyError('未找到 Codex config.toml，请先应用 Codex 连接模式。', 'config_missing', 409);
+        const parsed = config.parsed || {};
+        const ref = catalogReference(parsed, codexHome);
+        const mode = ref.configured ? 'custom' : 'auto';
+        const file = await readCatalogFile(ref.resolved);
+        const catalogModels = file.data.models;
+        const builtin = await loadBuiltinCatalog();
+        const account = await selectedAccountInfo(directory);
+
+        // 当前模式已经能识别目标模型：只切换当前 model。
+        if (mode === 'custom' && catalogModels.some(item => item.slug === model)) {
+            const next = setTopLevelKey(config.text, 'model', JSON.stringify(model));
+            if (next !== config.text) await atomicWrite(config.configPath, next);
+            return { model, mode, added: false, source: 'catalog', modeChanged: false };
+        }
+        if (mode === 'auto' && builtin.available && builtin.models.some(item => item.slug === model)) {
+            const next = setTopLevelKey(config.text, 'model', JSON.stringify(model));
+            if (next !== config.text) await atomicWrite(config.configPath, next);
+            return { model, mode, added: false, source: 'builtin', modeChanged: false };
+        }
+
+        // 目标不在当前生效清单：按需生成条目并启用自定义模型目录。
+        let entry = null;
+        let source;
+        if (catalogModels.some(item => item.slug === model)) {
+            source = 'catalog';
+        } else {
+            const resolved = await materializeModelEntry(codexHome, model, { catalogModels, builtin, account });
+            if (!resolved)
+                throw new ProxyError('目标模型不在当前模型清单中，请先新增模型条目或使用模板创建。', 'model_not_in_catalog', 409);
+            validateModelEntry(resolved.entry);
+            entry = resolved.entry;
+            source = resolved.source;
+        }
+        const targetMode = 'custom';
+        const wroteCatalog = Boolean(entry);
+        if (entry) {
+            const nextData = { ...file.data, models: [...catalogModels, entry] };
+            if (file.raw !== null) await atomicWrite(path.join(directory, 'codex-models-backup.json'), file.raw).catch(() => {});
+            await atomicWrite(ref.resolved, JSON.stringify(nextData, null, 2) + '\n');
+        }
+        let nextConfig = config.text;
+        if (mode !== targetMode)
+            nextConfig = setTopLevelKey(nextConfig, 'model_catalog_json', JSON.stringify(ref.spec));
+        nextConfig = setTopLevelKey(nextConfig, 'model', JSON.stringify(model));
+        try {
+            if (nextConfig !== config.text) await atomicWrite(config.configPath, nextConfig);
+        } catch (error) {
+            // config.toml 写入失败时回滚目录条目，避免模型与目录不一致。
+            if (wroteCatalog) {
+                if (file.raw === null) await fs.rm(ref.resolved, { force: true }).catch(() => {});
+                else await atomicWrite(ref.resolved, file.raw).catch(() => {});
+            }
+            throw error;
+        }
+        return { model, mode: targetMode, added: Boolean(entry), source, modeChanged: mode !== targetMode };
+    });
+}
+
+export async function importWorkBuddyModels({ directory, codexHome }) {
+    return locked(path.join(directory, 'state.mutex'), async () => {
+        const config = await readConfigDocument(codexHome);
+        if (config.text === null) throw new ProxyError('未找到 Codex config.toml，请先应用 Codex 连接模式。', 'config_missing', 409);
+        const ref = catalogReference(config.parsed || {}, codexHome);
+        const file = await readCatalogFile(ref.resolved);
+        const existing = new Set(file.data.models.map(item => item.slug));
+        const missing = workbuddyModels.filter(item => !existing.has(item.slug));
+        if (!missing.length) return { added: 0, skipped: workbuddyModels.length, count: file.data.models.length };
+        const base = await modelBase(codexHome, file.data.models);
+        const entries = missing.map(item => buildWorkBuddyEntry(base, item, workbuddyModels.indexOf(item)));
+        for (const entry of entries) validateModelEntry(entry);
+        const nextModels = [...file.data.models, ...entries];
+        if (file.raw !== null) await atomicWrite(path.join(directory, 'codex-models-backup.json'), file.raw).catch(() => {});
+        await atomicWrite(ref.resolved, JSON.stringify({ ...file.data, models: nextModels }, null, 2) + '\n');
+        return { added: entries.length, skipped: workbuddyModels.length - entries.length, count: nextModels.length };
     });
 }
 
@@ -461,9 +646,17 @@ export async function setModelCatalogMode({ directory, codexHome }, mode) {
     return locked(path.join(directory, 'state.mutex'), async () => {
         const config = await readConfigDocument(codexHome);
         if (config.text === null) throw new ProxyError('未找到 Codex config.toml，请先应用 Codex 连接模式。', 'config_missing', 409);
-        const ref = catalogReference(config.parsed, codexHome);
+        const parsed = config.parsed || {};
+        const ref = catalogReference(parsed, codexHome);
         let next;
         if (mode === 'auto') {
+            const currentModel = typeof parsed.model === 'string' ? parsed.model : '';
+            if (currentModel) {
+                const builtin = await loadBuiltinCatalog();
+                if (builtin.available && builtin.models.length && !builtin.models.some(item => item.slug === currentModel))
+                    throw new ProxyError(`当前模型 ${currentModel} 不在 Codex 内置模型清单中，请先切换到内置模型再切换为自动模式。`,
+                        'model_not_in_builtin', 409);
+            }
             next = removeTopLevelKey(config.text, 'model_catalog_json');
         } else {
             const file = await readCatalogFile(ref.resolved);
@@ -501,12 +694,19 @@ export async function updateCodexModel({ directory, codexHome }, slug, entry) {
 
 export async function deleteCodexModel({ directory, codexHome }, slug) {
     validateModelSlug(slug);
-    await mutateCatalog({ directory, codexHome }, models => {
-        const index = models.findIndex(item => item.slug === slug);
+    return locked(path.join(directory, 'state.mutex'), async () => {
+        const config = await readConfigDocument(codexHome);
+        const currentModel = typeof config.parsed?.model === 'string' ? config.parsed.model : '';
+        const ref = catalogReference(config.parsed || {}, codexHome);
+        const file = await readCatalogFile(ref.resolved);
+        const index = file.data.models.findIndex(item => item.slug === slug);
         if (index < 0) throw new ProxyError('未找到该模型条目。', 'model_not_found', 404);
-        const next = models.filter((_, i) => i !== index);
+        if (slug === currentModel)
+            throw new ProxyError('该模型是 Codex 当前使用的模型，请先切换其他模型再删除。', 'model_in_use', 409);
+        const next = file.data.models.filter((_, i) => i !== index);
         // Codex 解析目录时要求至少包含一个模型，空目录会导致 Codex 报错。
         if (!next.length) throw new ProxyError('模型目录至少需要保留 1 个模型（Codex 不接受空目录）。', 'catalog_empty', 409);
-        return next;
+        if (file.raw !== null) await atomicWrite(path.join(directory, 'codex-models-backup.json'), file.raw).catch(() => {});
+        await atomicWrite(ref.resolved, JSON.stringify({ ...file.data, models: next }, null, 2) + '\n');
     });
 }

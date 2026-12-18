@@ -158,13 +158,14 @@ if (codeBuddyDialog) {
         buttons.forEach(button => { button.disabled = true; });
         status.textContent = tr('正在测试 CodeBuddy CLI…');
         try {
-            await call('codebuddy', { name: (account || 'codebuddy') + '.codebuddy.json',
+            const result = await call('codebuddy', { name: (account || 'codebuddy') + '.codebuddy.json',
                 model: model.value, cli_path: cliPath.value, test, edit: name.disabled });
             if (test) status.textContent = tr('CodeBuddy CLI 连接成功。');
             else {
                 codeBuddyDialog.close();
                 await refresh();
-                message('CodeBuddy CLI 配置已保存。');
+                const syncText = codexSyncMessage(result?.codex_model);
+                message(tr('CodeBuddy CLI 配置已保存。') + (syncText ? ' ' + syncText : ''), Boolean(result?.codex_model?.error));
             }
         } catch (error) {
             status.textContent = tr(error.message.replace(/ \([a-z0-9_]+\)$/i, ''));
@@ -228,13 +229,15 @@ document.querySelector('#deepseek-form').addEventListener('submit', async event 
     document.querySelector('#cancel-deepseek').disabled = true;
     const name = document.querySelector('#deepseek-name').value.trim();
     try {
-        await call('deepseek', { name: name.endsWith('.json') ? name : name + '.json',
+        const result = await call('deepseek', { name: name.endsWith('.json') ? name : name + '.json',
             base_url: document.querySelector('#deepseek-url').value.trim(),
             fixed_model: document.querySelector('#deepseek-model').value.trim(),
             api_key: document.querySelector('#deepseek-key').value, edit: editingDeepSeek });
         document.querySelector('#deepseek-dialog').close();
         await refresh();
-        message('自定义 API 账号已保存，可作为代理出口或 Codex 直连地址。');
+        const syncText = codexSyncMessage(result?.codex_model);
+        message(tr('自定义 API 账号已保存，可作为代理出口或 Codex 直连地址。') + (syncText ? ' ' + syncText : ''),
+            Boolean(result?.codex_model?.error));
     } catch (error) { document.querySelector('#deepseek-status').textContent = error.message; }
     finally {
         savingDeepSeek = false;
@@ -721,7 +724,8 @@ function renderCodexModelCard(model, mode, state) {
         edit.addEventListener('click', () => { void openEditCodexModel(model.slug); });
         const remove = element('button', 'danger-button', '删除');
         remove.type = 'button';
-        remove.disabled = disabled;
+        remove.disabled = disabled || model.slug === state.model;
+        remove.title = model.slug === state.model ? tr('当前使用的模型不能删除，请先切换其他模型。') : '';
         remove.addEventListener('click', () => { void deleteCodexModel(model.slug); });
         actions.append(edit, remove);
     }
@@ -733,18 +737,47 @@ function renderCodexModelCard(model, mode, state) {
     card.append(info, actions);
     return card;
 }
+function renderProviderModelCard(model, state) {
+    const card = element('section', 'codex-model-card codex-model-offer');
+    card.dataset.slug = model.slug;
+    const info = element('div', 'codex-model-info');
+    const title = element('div', 'codex-model-title');
+    title.append(element('strong', '', model.display_name || model.slug), element('code', 'codex-model-slug', model.slug));
+    if (state.account?.model === model.slug) title.append(element('span', 'badge', tr('代理实际模型')));
+    else if (model.slug === state.model) title.append(element('span', 'badge', tr('当前模型')));
+    if (model.source) title.append(element('span', 'codex-model-source',
+        model.source === 'workbuddy' ? 'WorkBuddy' : model.source === 'deepseek' ? 'DeepSeek'
+            : model.source === 'codebuddy-cli' ? 'CodeBuddy CLI' : model.source));
+    info.append(title);
+    const meta = [];
+    if (model.context_window != null) meta.push(`${tr('上下文')} ${Number(model.context_window).toLocaleString('en-US')}`);
+    if (model.default_reasoning_level) meta.push(`${tr('默认推理')} ${model.default_reasoning_level}`);
+    if (meta.length) info.append(element('p', 'muted codex-model-meta', meta.join(' · ')));
+    if (model.description) info.append(element('p', 'muted codex-model-description', model.description));
+    const actions = element('div', 'actions codex-model-actions');
+    const current = model.slug === state.model && !state.modelIssue;
+    const use = element('button', current ? '' : 'primary', current ? tr('当前模型') : tr('设为当前模型'));
+    use.type = 'button';
+    use.disabled = codexModelsBusy || !state.configExists || current;
+    use.addEventListener('click', () => { void ensureCodexModel(model.slug); });
+    actions.append(use);
+    card.append(info, actions);
+    return card;
+}
 function renderCodexModels() {
     const status = document.querySelector('#codex-models-status');
     const hint = document.querySelector('#codex-models-hint');
     const list = document.querySelector('#codex-model-list');
     const manual = document.querySelector('#codex-model-manual');
     const add = document.querySelector('#add-codex-model');
+    const importButton = document.querySelector('#import-workbuddy-models');
     if (!status || !list) return;
     const state = codexModelState;
     const modeButtons = [...document.querySelectorAll('#codex-model-mode button')];
     if (!state) {
         status.textContent = tr('读取模型配置…');
         if (add) add.disabled = true;
+        if (importButton) importButton.disabled = true;
         for (const button of modeButtons) button.disabled = true;
         return;
     }
@@ -755,7 +788,10 @@ function renderCodexModels() {
     }
     const catalogEditable = state.configExists && mode === 'custom' && (state.catalog.valid || state.catalog.error === 'catalog_missing');
     if (add) add.disabled = !catalogEditable || codexModelsBusy;
+    if (importButton) importButton.disabled = !state.configExists || codexModelsBusy ||
+        !(state.catalog.valid || state.catalog.error === 'catalog_missing');
     const summary = [tr('当前模型：') + (state.model || tr('未设置'))];
+    if (state.account?.model) summary.push(`${tr('代理实际模型：')}${state.account.model}`);
     if (mode === 'custom') {
         summary.push(tr('自定义模型目录'));
         if (state.catalog.path || state.catalogSpec) summary.push(state.catalog.path || state.catalogSpec);
@@ -776,12 +812,32 @@ function renderCodexModels() {
         else if (state.catalog.error === 'invalid_json') hints.push(tr('模型目录 JSON 语法无效，无法读取或修改，请手动修复：') + (state.catalog.path || ''));
         else if (state.catalog.error === 'invalid_catalog') hints.push(tr('模型目录结构无效（需要包含 models 数组），请手动修复：') + (state.catalog.path || ''));
         else if (state.catalog.valid && !state.catalog.count) hints.push(tr('模型目录为空：Codex 至少需要 1 个模型，请新增模型或切换为自动模式。'));
-        if (state.model && state.catalog.valid && state.catalog.models.length && !state.catalog.models.some(model => model.slug === state.model))
-            hints.push(tr(`当前模型 ${state.model} 不在自定义模型目录中，Codex 可能无法使用该模型。`));
     }
     if (hint) {
         hint.hidden = !hints.length;
         hint.textContent = hints.join(' ');
+    }
+    const issuePanel = document.querySelector('#codex-model-issue');
+    const issueText = document.querySelector('#codex-model-issue-text');
+    const issueEnsure = document.querySelector('#codex-model-issue-ensure');
+    const issueFallback = document.querySelector('#codex-model-issue-fallback');
+    const issue = state.modelIssue;
+    if (issuePanel) {
+        issuePanel.hidden = !issue;
+        if (issue) {
+            if (issueText) issueText.textContent = tr(issue.code === 'model_not_in_builtin'
+                ? `当前模型 ${issue.model} 不在 Codex 内置模型清单中，无法在当前模式下使用。`
+                : `当前模型 ${issue.model} 不在自定义模型目录中，Codex 可能无法使用该模型。`);
+            if (issueEnsure) {
+                issueEnsure.hidden = !issue.canEnsure;
+                issueEnsure.disabled = codexModelsBusy || !issue.canEnsure;
+            }
+            if (issueFallback) {
+                issueFallback.hidden = !issue.canSwitch;
+                issueFallback.disabled = codexModelsBusy || !issue.canSwitch;
+                issueFallback.title = issue.fallbackModel ? `${tr('切换到可用模型')} (${issue.fallbackModel})` : '';
+            }
+        }
     }
     const manualVisible = Boolean(state.configExists && mode === 'auto' && !state.builtin?.available);
     if (manual) manual.hidden = !manualVisible;
@@ -795,15 +851,19 @@ function renderCodexModels() {
         : (state.builtin?.available ? state.builtin.models : []);
     if (mode === 'auto' && !state.builtin?.available) {
         list.append(element('p', 'muted', state.configExists ? '无法自动获取 Codex 内置模型清单；可在下方手动输入模型名称。' : '读取 Codex 模型配置…'));
-        return;
-    }
-    if (!models.length) {
+    } else if (!models.length) {
         list.append(element('p', 'muted', mode === 'custom'
             ? (state.catalog.valid ? '模型目录为空，请点击「新增模型」。' : '暂无可显示的模型。')
             : '没有可用的内置模型。'));
-        return;
+    } else {
+        for (const model of models) list.append(renderCodexModelCard(model, mode, state));
     }
-    for (const model of models) list.append(renderCodexModelCard(model, mode, state));
+    const activeSlugs = new Set(models.map(model => model.slug));
+    const providerModels = (state.providerModels || []).filter(model => !activeSlugs.has(model.slug));
+    if (providerModels.length) {
+        list.append(element('h3', 'codex-model-section-title', tr('可提供的模型')));
+        for (const model of providerModels) list.append(renderProviderModelCard(model, state));
+    }
 }
 async function loadCodexModels() {
     const request = ++codexModelsRequest;
@@ -821,13 +881,43 @@ async function loadCodexModels() {
         document.querySelector('#codex-model-list')?.replaceChildren();
     }
 }
-async function switchCodexModel(model) {
-    if (codexModelsBusy || !codexModelState?.configExists || !model || model === codexModelState.model) return;
+function codexSyncMessage(sync) {
+    if (sync?.synced && sync.changed && sync.model) return tr(`已同步 Codex 当前模型为 ${sync.model}。`);
+    if (sync && sync.synced === false && sync.error) return tr('Codex 模型未同步：') + tr(sync.error);
+    return '';
+}
+async function ensureCodexModel(model) {
+    if (codexModelsBusy || !codexModelState?.configExists || !model) return;
+    if (model === codexModelState.model && !codexModelState.modelIssue) return;
     codexModelsBusy = true;
     renderCodexModels();
     try {
-        codexModelState = await call('codexModels', { action: 'switch-model', model });
-        message(`已切换 Codex 模型为 ${model}，请重启 Codex 或新建会话生效。`);
+        const next = await call('codexModels', { action: 'ensure-model', model });
+        codexModelState = next;
+        if (next?.model_result?.added)
+            message(`已补齐模型 ${model} 到自定义模型目录并设为当前，请重启 Codex 或新建会话生效。`);
+        else message(`已切换 Codex 模型为 ${model}，请重启 Codex 或新建会话生效。`);
+    } catch (error) {
+        message(error.message, true);
+    } finally {
+        codexModelsBusy = false;
+        renderCodexModels();
+    }
+}
+async function switchCodexModel(model) { await ensureCodexModel(model); }
+async function importWorkBuddyModels() {
+    if (codexModelsBusy || !codexModelState?.configExists) return;
+    if (!confirm(tr('将全部 WorkBuddy 模型导入当前自定义模型目录（已存在的会跳过）。继续？'))) return;
+    codexModelsBusy = true;
+    renderCodexModels();
+    try {
+        const next = await call('codexModels', { action: 'import-workbuddy' });
+        codexModelState = next;
+        const added = next?.model_result?.added || 0;
+        if (added) message(next.mode === 'auto'
+            ? `已导入 ${added} 个 WorkBuddy 模型到模型目录；当前为自动模式，请切换为自定义模型目录后使用。`
+            : `已导入 ${added} 个 WorkBuddy 模型到自定义模型目录，请重启 Codex 或新建会话生效。`);
+        else message('WorkBuddy 模型已全部存在，无需重复导入。');
     } catch (error) {
         message(error.message, true);
     } finally {
@@ -858,8 +948,11 @@ async function changeCodexModelMode(mode) {
 }
 async function deleteCodexModel(slug) {
     if (codexModelsBusy || !codexModelState?.configExists) return;
+    if (slug === codexModelState.model) {
+        message('该模型是 Codex 当前使用的模型，请先切换其他模型再删除。', true);
+        return;
+    }
     const lines = [tr(`删除模型 ${slug}？`)];
-    if (slug === codexModelState.model) lines.push(tr('该模型是当前使用的模型，删除后请切换其他模型，否则 Codex 可能无法启动。'));
     if (!confirm(lines.join('\n'))) return;
     codexModelsBusy = true;
     renderCodexModels();
@@ -897,6 +990,15 @@ function bindCodexModels() {
         if (button) void changeCodexModelMode(button.dataset.modelMode);
     });
     document.querySelector('#add-codex-model').addEventListener('click', () => { void openAddCodexModel(); });
+    document.querySelector('#import-workbuddy-models')?.addEventListener('click', () => { void importWorkBuddyModels(); });
+    document.querySelector('#codex-model-issue-ensure')?.addEventListener('click', () => {
+        const issue = codexModelState?.modelIssue;
+        if (issue?.canEnsure) void ensureCodexModel(issue.model);
+    });
+    document.querySelector('#codex-model-issue-fallback')?.addEventListener('click', () => {
+        const issue = codexModelState?.modelIssue;
+        if (issue?.canSwitch && issue.fallbackModel) void ensureCodexModel(issue.fallbackModel);
+    });
     document.querySelector('#codex-model-manual-apply').addEventListener('click', () => { void applyManualCodexModel(); });
     document.querySelector('#codex-model-manual-input').addEventListener('keydown', event => {
         if (event.key === 'Enter') { event.preventDefault(); void applyManualCodexModel(); }
@@ -1215,7 +1317,7 @@ function renderAccounts(target, direct) {
                 } finally { check.disabled = busy; }
             });
             actions.replaceChildren(edit, check, select);
-            card.append(header, element('p', 'muted', item.model));
+            card.append(header, element('p', 'muted', tr('代理实际模型：') + item.model));
             manualCards.push(card);
             continue;
         }
@@ -1228,8 +1330,9 @@ function renderAccounts(target, direct) {
             codex.disabled = busy;
             codex.addEventListener('click', () => applyApiAccountToCodex(item));
             actions.replaceChildren(edit, codex, select);
-            card.append(header, element('p', 'muted path', item.base_url || 'Base URL 配置无效'),
-                element('p', 'card-status', 'Responses / Chat Completions · API Key 已保存'),
+            card.append(header, element('p', 'muted path', item.base_url || 'Base URL 配置无效'));
+            if (item.fixed_model) card.append(element('p', 'muted', tr('代理实际模型：') + item.fixed_model));
+            card.append(element('p', 'card-status', 'Responses / Chat Completions · API Key 已保存'),
                 element('p', 'card-status', '可作为代理出口，也可设为 Codex 直连地址'));
             cards.push(card);
             continue;
@@ -1482,9 +1585,12 @@ async function switchAccount(name) {
     render();
     message(`正在验证 ${name}…`);
     try {
-        await call('select', { name });
+        const result = await call('select', { name });
         await updateHealth();
-        message(`代理出口已切换到 ${name}，新请求立即生效；Codex 直连授权未改变。`);
+        const syncText = codexSyncMessage(result?.codex_model);
+        message(tr(`代理出口已切换到 ${name}，新请求立即生效；Codex 直连授权未改变。`) + (syncText ? ' ' + syncText : ''),
+            Boolean(result?.codex_model?.error));
+        void loadCodexModels();
     } catch (error) { message(error.message, true); }
     finally { busy = false; render(); }
 }

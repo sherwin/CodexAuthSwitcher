@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {
     codexModelsState, getCodexModelEntry, setCodexModel, setModelCatalogMode,
-    createCodexModel, updateCodexModel, deleteCodexModel,
+    createCodexModel, updateCodexModel, deleteCodexModel, ensureAndSwitchModel, importWorkBuddyModels,
 } from '../proxy/codex-models.mjs';
 import { ProxyError } from '../proxy/storage.mjs';
 import { webFixture } from './helpers/web-fixture.mjs';
@@ -56,6 +56,18 @@ async function setup(t, { config = 'model = "gpt-6.2-sol"\n', catalog } = {}) {
             typeof catalog === 'string' ? catalog : JSON.stringify(catalog, null, 2) + '\n');
     }
     return { directory, codexHome, options: { directory, codexHome } };
+}
+
+async function useFakeCodexCli(t, fixture, models) {
+    const script = path.join(fixture.directory, 'fake-codex');
+    await fs.writeFile(script, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(models))});\n`, { mode: 0o755 });
+    const previous = process.env.AUTH_SWITCHER_CODEX_CLI;
+    process.env.AUTH_SWITCHER_CODEX_CLI = script;
+    t.after(() => {
+        if (previous === undefined) delete process.env.AUTH_SWITCHER_CODEX_CLI;
+        else process.env.AUTH_SWITCHER_CODEX_CLI = previous;
+    });
+    return script;
 }
 
 async function assertProxyError(promise, code, status) {
@@ -126,7 +138,8 @@ test('model state and mutations reject missing, invalid or malformed files', asy
 
 test('switching the current model updates only the top-level model key', async t => {
     const fixture = await setup(t, {
-        config: '# keep this comment\nmodel_provider = "openai"\nmodel = "gpt-6.2-sol" # old\n\n[desktop]\nenabled-reasoning-efforts = ["low"]\n',
+        config: '# keep this comment\nmodel_provider = "openai"\nmodel = "gpt-6.2-sol" # old\nmodel_catalog_json = "models.json"\n\n[desktop]\nenabled-reasoning-efforts = ["low"]\n',
+        catalog: { models: [sampleEntry()] },
     });
     const configPath = path.join(fixture.codexHome, 'config.toml');
     await setCodexModel(fixture.options, 'deepseek-flash');
@@ -136,6 +149,7 @@ test('switching the current model updates only the top-level model key', async t
     assert.match(text, /^model_provider = "openai"$/m);
     assert.match(text, /\[desktop\]\nenabled-reasoning-efforts = \["low"\]/);
     assert.equal((await codexModelsState(fixture.options)).model, 'deepseek-flash');
+    await assertProxyError(setCodexModel(fixture.options, 'not-in-catalog'), 'model_not_in_catalog', 409);
     await assertProxyError(setCodexModel(fixture.options, 'bad slug'), 'invalid_model_slug', 400);
     await assertProxyError(setCodexModel(fixture.options, ''), 'invalid_model_slug', 400);
     await assertProxyError(setCodexModel(fixture.options, 'x'.repeat(201)), 'invalid_model_slug', 400);
@@ -228,7 +242,7 @@ test('catalog CRUD validates entries, backs up previous content and preserves un
 
     await deleteCodexModel(fixture.options, 'custom-model');
     await assertProxyError(deleteCodexModel(fixture.options, 'custom-model'), 'model_not_found', 404);
-    await assertProxyError(deleteCodexModel(fixture.options, 'deepseek-flash'), 'catalog_empty', 409);
+    await assertProxyError(deleteCodexModel(fixture.options, 'deepseek-flash'), 'model_in_use', 409);
     const remaining = JSON.parse(await fs.readFile(path.join(fixture.codexHome, 'models.json'), 'utf8'));
     assert.deepEqual(remaining.models.map(model => model.slug), ['deepseek-flash']);
 });
@@ -311,6 +325,121 @@ process.stdout.write(JSON.stringify([
     assert.equal(fallback.display_name, 'GLM-5.4');
 });
 
+test('missing current models report repair options and ensureAndSwitchModel materializes WorkBuddy entries', { skip: process.platform === 'win32' }, async t => {
+    const fixture = await setup(t, { config: 'model = "hy4flash"\n' });
+    await useFakeCodexCli(t, fixture, [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol',
+        context_window: 500000, base_instructions: 'Builtin base', model_messages: { instructions_template: 'Builtin template' } }]);
+    let state = await codexModelsState(fixture.options);
+    assert.equal(state.mode, 'auto');
+    assert.deepEqual(state.modelIssue, { code: 'model_not_in_builtin', model: 'hy4flash',
+        canEnsure: true, canSwitch: true, fallbackModel: 'gpt-6.2-sol' });
+    assert.equal(state.providerModels.length, 21);
+    assert.ok(state.providerModels.every(model => model.source === 'workbuddy'));
+
+    const result = await ensureAndSwitchModel(fixture.options, 'hy4flash');
+    assert.deepEqual(result, { model: 'hy4flash', mode: 'custom', added: true, source: 'workbuddy', modeChanged: true });
+    state = await codexModelsState(fixture.options);
+    assert.equal(state.mode, 'custom');
+    assert.equal(state.modelIssue, null);
+    assert.equal(state.catalog.count, 1);
+    assert.equal(state.catalog.models[0].slug, 'hy4flash');
+    const config = await fs.readFile(path.join(fixture.codexHome, 'config.toml'), 'utf8');
+    assert.match(config, /^model = "hy4flash"$/m);
+    assert.match(config, /^model_catalog_json = /m);
+    const catalog = JSON.parse(await fs.readFile(path.join(fixture.codexHome, 'models.json'), 'utf8'));
+    assert.equal(catalog.models[0].max_context_window, 960000);
+    assert.equal(catalog.models[0].default_reasoning_level, 'high');
+    assert.deepEqual(catalog.models[0].supported_reasoning_levels.map(level => level.effort), ['high']);
+    assert.deepEqual(catalog.models[0].input_modalities, ['text', 'image']);
+    assert.equal(catalog.models[0].base_instructions, 'Builtin base');
+
+    const second = await ensureAndSwitchModel(fixture.options, 'glm-5.4');
+    assert.equal(second.added, true);
+    assert.equal(second.mode, 'custom');
+    assert.equal(second.modeChanged, false);
+    state = await codexModelsState(fixture.options);
+    assert.equal(state.catalog.count, 2);
+    assert.equal(state.modelIssue, null);
+    const existing = await ensureAndSwitchModel(fixture.options, 'hy4flash');
+    assert.deepEqual(existing, { model: 'hy4flash', mode: 'custom', added: false, source: 'catalog', modeChanged: false });
+    await assertProxyError(ensureAndSwitchModel(fixture.options, 'unknown-model'), 'model_not_in_catalog', 409);
+});
+
+test('model state exposes the fixed proxy account model and materializes it as a provider entry', async t => {
+    const fixture = await setup(t, { config: 'model = "gpt-6.2-sol"\n', catalog: { models: [sampleEntry()] } });
+    const auth = path.join(fixture.directory, 'auth');
+    await fs.mkdir(auth);
+    await fs.writeFile(path.join(fixture.directory, 'proxy.json'), JSON.stringify({
+        key: 'test-key', port: 0, enabled: false, selected_file: 'deepseek.json', auth_directory: auth }));
+    await fs.writeFile(path.join(auth, 'deepseek.json'), JSON.stringify({
+        provider: 'deepseek', base_url: 'https://api.deepseek.com', DEEPSEEK_API_KEY: 'sk-test', fixed_model: 'deepseek-custom-1' }));
+    let state = await codexModelsState(fixture.options);
+    assert.deepEqual(state.account, { name: 'deepseek.json', provider: 'deepseek', model: 'deepseek-custom-1' });
+    assert.equal(state.accountModel, 'deepseek-custom-1');
+    assert.deepEqual(state.providerModels.find(model => model.slug === 'deepseek-custom-1'),
+        { slug: 'deepseek-custom-1', display_name: 'deepseek-custom-1', description: 'DeepSeek 固定模型',
+            context_window: null, max_context_window: null, tool_mode: null, default_reasoning_level: null,
+            priority: null, visibility: null, supported_in_api: null, source: 'deepseek' });
+    const result = await ensureAndSwitchModel(fixture.options, 'deepseek-custom-1');
+    assert.equal(result.added, true);
+    assert.equal(result.mode, 'custom');
+    assert.equal(result.source, 'deepseek');
+    assert.equal(result.modeChanged, true);
+    state = await codexModelsState(fixture.options);
+    assert.equal(state.mode, 'custom');
+    assert.equal(state.modelIssue, null);
+    const catalog = JSON.parse(await fs.readFile(path.join(fixture.codexHome, 'models.json'), 'utf8'));
+    assert.deepEqual(catalog.models.map(model => model.slug), ['deepseek-flash', 'deepseek-custom-1']);
+    assert.equal(catalog.models[1].description, 'DeepSeek 固定模型');
+    assert.equal(catalog.models[1].base_instructions, 'You are a test model.');
+});
+
+test('catalog mode and switching invariants reject models missing from the active list', { skip: process.platform === 'win32' }, async t => {
+    const fixture = await setup(t, {
+        config: 'model = "hy4flash"\nmodel_catalog_json = "models.json"\n',
+        catalog: { models: [sampleEntry()] },
+    });
+    await useFakeCodexCli(t, fixture, [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol' }]);
+    let state = await codexModelsState(fixture.options);
+    assert.deepEqual(state.modelIssue, { code: 'model_not_in_catalog', model: 'hy4flash',
+        canEnsure: true, canSwitch: true, fallbackModel: 'deepseek-flash' });
+    await assertProxyError(setModelCatalogMode(fixture.options, 'auto'), 'model_not_in_builtin', 409);
+    assert.match(await fs.readFile(path.join(fixture.codexHome, 'config.toml'), 'utf8'), /^model_catalog_json = /m);
+    await assertProxyError(setCodexModel(fixture.options, 'not-in-catalog'), 'model_not_in_catalog', 409);
+    await setCodexModel(fixture.options, 'deepseek-flash');
+    assert.equal((await codexModelsState(fixture.options)).model, 'deepseek-flash');
+
+    const auto = await setup(t, { config: 'model = "gpt-6.2-sol"\n' });
+    await useFakeCodexCli(t, auto, [{ slug: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol' }]);
+    await assertProxyError(setCodexModel(auto.options, 'hy4flash'), 'model_not_in_catalog', 409);
+    await setCodexModel(auto.options, 'gpt-6.2-sol');
+});
+
+test('importWorkBuddyModels adds missing templates once, preserves entries and backs up the catalog', async t => {
+    const fixture = await setup(t, {
+        config: 'model = "deepseek-flash"\nmodel_catalog_json = "models.json"\n',
+        catalog: { models: [sampleEntry(), sampleEntry('glm-5.4')] },
+    });
+    const result = await importWorkBuddyModels(fixture.options);
+    assert.equal(result.added, 20);
+    assert.equal(result.skipped, 1);
+    assert.equal(result.count, 22);
+    const catalog = JSON.parse(await fs.readFile(path.join(fixture.codexHome, 'models.json'), 'utf8'));
+    assert.equal(catalog.models.length, 22);
+    assert.equal(catalog.models[0].slug, 'deepseek-flash');
+    assert.equal(catalog.models[1].slug, 'glm-5.4');
+    assert.deepEqual(catalog.models.slice(2).map(model => model.slug).slice(0, 3), ['fast-model', 'balanced-model', 'deep-model']);
+    const backup = JSON.parse(await fs.readFile(path.join(fixture.directory, 'codex-models-backup.json'), 'utf8'));
+    assert.deepEqual(backup.models.map(model => model.slug), ['deepseek-flash', 'glm-5.4']);
+    const again = await importWorkBuddyModels(fixture.options);
+    assert.equal(again.added, 0);
+    assert.equal(again.skipped, 21);
+    assert.equal(again.count, 22);
+    const state = await codexModelsState(fixture.options);
+    assert.equal(state.catalog.count, 22);
+    assert.equal(state.modelIssue, null);
+});
+
 test('LAN web exposes codex model routes with structured errors', async t => {
     const f = await webFixture();
     t.after(() => f.close());
@@ -344,6 +473,17 @@ test('LAN web exposes codex model routes with structured errors', async t => {
     ({ response, data } = await json('/api/codex-models', { action: 'delete-model', slug: 'web-model' }));
     assert.equal(response.status, 409);
     assert.equal(data.code, 'catalog_empty');
+
+    ({ response, data } = await json('/api/codex-models', { action: 'ensure-model', model: 'glm-5.4' }));
+    assert.equal(response.status, 200);
+    assert.equal(data.model, 'glm-5.4');
+    assert.equal(data.model_result.added, true);
+    assert.ok(data.catalog.models.some(model => model.slug === 'glm-5.4'));
+    ({ response, data } = await json('/api/codex-models', { action: 'import-workbuddy' }));
+    assert.equal(response.status, 200);
+    assert.equal(data.model_result.added, 20);
+    assert.equal(data.model_result.skipped, 1);
+    assert.equal(data.catalog.count, 22);
 
     ({ response, data } = await json('/api/codex-models', { action: 'unknown' }));
     assert.equal(response.status, 400);
@@ -567,13 +707,14 @@ test('model list renders actions for each mode and dispatches switch, mode, dele
     assert.match(cards[0].className, /active/);
     const firstButtons = walk(cards[0]).filter(node => node.tagName === 'BUTTON');
     assert.deepEqual(firstButtons.map(node => node.textContent), ['编辑', '删除', '当前模型']);
+    assert.equal(firstButtons[1].disabled, true);
     assert.equal(firstButtons[2].disabled, true);
     const secondButtons = walk(cards[1]).filter(node => node.tagName === 'BUTTON');
     assert.deepEqual(secondButtons.map(node => node.textContent), ['编辑', '删除', '设为当前模型']);
 
     nextState = { ...customState, model: 'other' };
     await context.switchCodexModel('other');
-    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'switch-model', model: 'other' }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'ensure-model', model: 'other' }]);
     assert.match(messages.at(-1)[0], /已切换 Codex 模型为 other/);
     assert.equal(vm.runInContext('codexModelState.model', context), 'other');
 
@@ -583,12 +724,48 @@ test('model list renders actions for each mode and dispatches switch, mode, dele
     assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'set-mode', mode: 'auto' }]);
     assert.match(messages.at(-1)[0], /自动模式/);
 
-    nextState = { ...customState, catalog: { ...customState.catalog, count: 1, models: [customState.catalog.models[1]] } };
+    const beforeDeleteCall = calls.length, beforeDeleteConfirm = confirms.length;
     await context.deleteCodexModel('demo');
-    assert.match(confirms.at(-1), /删除模型 demo？/);
-    assert.match(confirms.at(-1), /当前使用的模型/);
-    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'delete-model', slug: 'demo' }]);
-    assert.match(messages.at(-1)[0], /已删除模型 demo/);
+    assert.equal(calls.length, beforeDeleteCall);
+    assert.equal(confirms.length, beforeDeleteConfirm);
+    assert.match(messages.at(-1)[0], /当前使用的模型/);
+    assert.equal(messages.at(-1)[1], true);
+
+    nextState = { ...customState, catalog: { ...customState.catalog, count: 1, models: [customState.catalog.models[0]] } };
+    await context.deleteCodexModel('other');
+    assert.match(confirms.at(-1), /删除模型 other？/);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'delete-model', slug: 'other' }]);
+    assert.match(messages.at(-1)[0], /已删除模型 other/);
+
+    // 缺模型修复面板、可提供的模型与批量导入。
+    const issueState = {
+        ...customState, model: 'missing-model',
+        modelIssue: { code: 'model_not_in_catalog', model: 'missing-model', canEnsure: true, canSwitch: true, fallbackModel: 'demo' },
+        account: { name: 'work.codebuddy.json', provider: 'codebuddy-cli', model: 'hy4flash' },
+        accountModel: 'hy4flash',
+        providerModels: [
+            { slug: 'hy4flash', display_name: 'Hy4 flash', source: 'workbuddy', context_window: 300000, default_reasoning_level: 'high' },
+            { slug: 'glm-5.4', display_name: 'GLM-5.4', source: 'workbuddy', context_window: 300000, default_reasoning_level: 'high' },
+        ],
+    };
+    vm.runInContext(`codexModelState = ${JSON.stringify(issueState)}; codexModelsBusy = false; renderCodexModels();`, context);
+    assert.equal(dom.byId.get('codex-model-issue').hidden, false);
+    assert.match(dom.byId.get('codex-model-issue-text').textContent, /不在自定义模型目录中/);
+    assert.equal(dom.byId.get('codex-model-issue-ensure').hidden, false);
+    assert.equal(dom.byId.get('codex-model-issue-fallback').hidden, false);
+    assert.match(dom.byId.get('codex-models-status').textContent, /代理实际模型：hy4flash/);
+    const offeredCards = walk(dom.byId.get('codex-model-list')).filter(node => node.className?.includes('codex-model-offer'));
+    assert.deepEqual(offeredCards.map(node => node.dataset.slug), ['hy4flash', 'glm-5.4']);
+    assert.match(offeredCards[0].textContent, /代理实际模型/);
+    nextState = { ...issueState, model: 'missing-model', modelIssue: null, model_result: { added: true } };
+    await context.ensureCodexModel('missing-model');
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'ensure-model', model: 'missing-model' }]);
+    assert.match(messages.at(-1)[0], /已补齐模型 missing-model/);
+    nextState = { ...customState, model_result: { added: 21, skipped: 0, count: 23 } };
+    await context.importWorkBuddyModels();
+    assert.match(confirms.at(-1), /全部 WorkBuddy 模型/);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['codexModels', { action: 'import-workbuddy' }]);
+    assert.match(messages.at(-1)[0], /已导入 21 个 WorkBuddy 模型/);
 
     // 自动模式且 CLI 不可用时展示手动输入入口。
     const autoUnavailable = {
@@ -624,7 +801,7 @@ test('model list renders actions for each mode and dispatches switch, mode, dele
     const beforeCancel = calls.length;
     await context.changeCodexModelMode('auto');
     assert.equal(calls.length, beforeCancel);
-    assert.equal(confirms.length, 3);
+    assert.equal(confirms.length, 4);
 });
 
 test('web bridge sends codex model state as GET and actions as POST', async () => {
@@ -678,4 +855,11 @@ test('i18n translates codex model UI, confirmations and server validation messag
     assert.equal(t('同名模型 slug 已存在，请更换。'), 'A model with the same slug already exists. Choose another.');
     assert.equal(t('切换为自定义模型目录会把 model_catalog_json 写回 config.toml，并让 Codex 读取：/tmp/models.json。继续？'),
         'Switching to the custom model catalog writes model_catalog_json back to config.toml and makes Codex read: /tmp/models.json. Continue?');
+    assert.equal(t('代理实际模型：'), 'Proxy model: ');
+    assert.equal(t('可提供的模型'), 'Available models');
+    assert.equal(t('当前模型 hy4flash 不在 Codex 内置模型清单中，无法在当前模式下使用。'),
+        'Current model hy4flash is not in the Codex built-in model list and cannot be used in the current mode.');
+    assert.equal(t('已同步 Codex 当前模型为 glm-5.4。'), 'Synced the current Codex model to glm-5.4.');
+    assert.equal(t('已导入 21 个 WorkBuddy 模型到模型目录；当前为自动模式，请切换为自定义模型目录后使用。'),
+        'Imported 21 WorkBuddy model(s) into the model catalog. Auto mode is active; switch to the custom model catalog to use them.');
 });

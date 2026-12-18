@@ -95,7 +95,7 @@
       <div id="mode-auth-file" hidden><div class="list-heading codex-account-heading"><h3>Codex 授权文件</h3><button id="codex-directory" class="text-button">选择授权目录</button></div><p class="muted">点击卡片直接覆盖 Codex 授权文件，不刷新令牌、不校验额度，也不改变代理出口。应用后需重启 Codex；文件失效时仍需重新登录。</p><p id="codex-directory-path" class="muted path"></p><div id="codex-accounts"><p class="muted">读取账号…</p></div></div>
     </section>
     <section class="card codex-panel codex-models-panel" aria-labelledby="codex-models-title">
-      <div class="list-heading"><h2 id="codex-models-title">Codex 模型</h2><div class="actions"><button id="add-codex-model" class="text-button" type="button">新增模型</button></div></div>
+      <div class="list-heading"><h2 id="codex-models-title">Codex 模型</h2><div class="actions"><button id="import-workbuddy-models" class="text-button" type="button">导入全部 WorkBuddy 模型</button><button id="add-codex-model" class="text-button" type="button">新增模型</button></div></div>
       <p class="muted">切换 Codex 当前使用的模型与模型列表选项；修改后需重启 Codex 或新建会话生效。</p>
       <div id="codex-model-mode" class="period-switch" role="group" aria-label="模型列表模式">
         <button type="button" data-model-mode="custom" aria-pressed="false">自定义模型目录</button>
@@ -103,6 +103,13 @@
       </div>
       <p id="codex-models-status" class="muted" role="status">读取模型配置…</p>
       <p id="codex-models-hint" class="notice" hidden></p>
+      <div id="codex-model-issue" class="notice codex-model-issue" hidden>
+        <span id="codex-model-issue-text"></span>
+        <div class="actions">
+          <button id="codex-model-issue-ensure" type="button" class="primary">补齐为自定义模型并设为当前</button>
+          <button id="codex-model-issue-fallback" type="button">切换到可用模型</button>
+        </div>
+      </div>
       <div id="codex-model-list" class="codex-model-list"><p class="muted">读取模型配置…</p></div>
       <div id="codex-model-manual" class="actions codex-model-manual" hidden>
         <label>模型名称<input id="codex-model-manual-input" maxlength="200" autocomplete="off" spellcheck="false" placeholder="例如：gpt-6.2-sol"></label>
