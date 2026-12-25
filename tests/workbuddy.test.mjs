@@ -483,16 +483,16 @@ test('WorkBuddy API keys renew within the refresh window and on forced authoriza
     await first.text();
     assert.equal(upstream.calls.mint.length, 1);
 
-    // 剩余 10 小时：仍在 6 小时重铸窗口之外，刷新状态不重铸。
+    // 剩余 20 小时：仍在 18 小时重铸窗口之外，刷新状态不重铸。
     let saved = await readJSON(file);
-    saved.workbuddy_key.expires_ts = now() + 3600 * 10;
+    saved.workbuddy_key.expires_ts = now() + 3600 * 20;
     await writeJSON(file, saved);
     let usage = await (await f.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
     assert.equal(upstream.calls.mint.length, 1);
     assert.equal(usage.workbuddy.keyExpiresAt, saved.workbuddy_key.expires_ts);
 
-    // 剩余 2 小时：进入重铸窗口，刷新状态即重铸并展示新的到期时间。
-    saved.workbuddy_key.expires_ts = now() + 7200;
+    // 剩余 17 小时：进入重铸窗口，刷新状态即重铸并展示新的到期时间。
+    saved.workbuddy_key.expires_ts = now() + 3600 * 17;
     await writeJSON(file, saved);
     usage = await (await f.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
     assert.equal(upstream.calls.mint.length, 2);

@@ -20,8 +20,9 @@ export const workBuddyAppVersion = '5.13.2';
 export const workBuddyKeyName = 'codex-auth-switcher';
 export const workBuddyKeyTtlSeconds = 86400;
 export const workBuddyRefreshWindowSeconds = 86400;
-// ck_ Key 有效期 24 小时，剩余不足 6 小时即提前重铸（定时刷新 6 小时一轮，可在每轮内续上）。
-export const workBuddyKeyRefreshWindowSeconds = 6 * 3600;
+// ck_ Key 有效期最长 24 小时（更长有效期需付费订阅，上游 403/12602 拒绝）。
+// 定时刷新 6 小时一轮，剩余不足 18 小时即重铸：每轮刷新都会换新，Key 始终保留 18~24 小时。
+export const workBuddyKeyRefreshWindowSeconds = 18 * 3600;
 export const workbuddySuffix = '.workbuddy.json';
 export const workBuddyDefaultModel = 'hy4flash-free';
 
