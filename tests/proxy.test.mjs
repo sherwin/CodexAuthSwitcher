@@ -1006,6 +1006,46 @@ test('CodeBuddy requires a successful probe and stays outside automatic account 
     assert.equal((await f.call('/v1/responses', { input: 'test', tools: [{ type: 'function', name: 'read' }] })).status, 400);
 });
 
+test('CodeBuddy selection routes other requested models to a matching fixed-model account without changing selection',
+    { skip: process.platform === 'win32' }, async t => {
+    const targets = [];
+    const f = await gatewayFixture(t, async (url, options) => {
+        targets.push({ url, token: options.headers.Authorization, body: JSON.parse(options.body) });
+        return Response.json({ id: 'fallback', choices: [{ message: { role: 'assistant', content: 'fallback reply' } }],
+            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } });
+    });
+    const cli = path.join(f.directory, 'codebuddy');
+    await fs.writeFile(cli, [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo "codebuddy fake 1.0.0"; exit 0; fi',
+        'printf \'%s\\n\' \'[{"type":"result","subtype":"success","result":"OK"}]\'',
+    ].join('\n'), { mode: 0o700 });
+    const previousCli = process.env.AUTH_SWITCHER_CODEBUDDY_CLI;
+    process.env.AUTH_SWITCHER_CODEBUDDY_CLI = cli;
+    t.after(() => {
+        if (previousCli === undefined) delete process.env.AUTH_SWITCHER_CODEBUDDY_CLI;
+        else process.env.AUTH_SWITCHER_CODEBUDDY_CLI = previousCli;
+    });
+    const codeBuddyName = 'work.codebuddy.json';
+    const deepSeek = { name: 'deepseek.json', base_url: 'https://api.deepseek.com', api_key: 'sk-test', fixed_model: 'deepseek-flash' };
+    assert.equal((await f.call('/admin/deepseek', deepSeek)).status, 200);
+    assert.equal((await f.call('/admin/codebuddy', { name: codeBuddyName, cli_path: cli, model: 'hy4flash' })).status, 200);
+    assert.equal((await f.call('/admin/select', { name: codeBuddyName })).status, 200);
+
+    // Freefall 等客户端请求 deepseek-flash 且携带截图；不能由仅支持 hy4flash 纯文本的 CodeBuddy 账号代答。
+    const response = await f.call('/v1/chat/completions', { model: 'deepseek-flash', stream: false,
+        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+            { type: 'text', text: 'describe' }] }] });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).choices[0].message.content, 'fallback reply');
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].url, 'https://api.deepseek.com/chat/completions');
+    assert.equal(targets[0].token, 'Bearer sk-test');
+    assert.equal(targets[0].body.model, 'deepseek-flash');
+    assert.ok(Array.isArray(targets[0].body.messages[0].content));
+    assert.equal((await readJSON(path.join(f.directory, 'proxy.json'))).selected_file, codeBuddyName);
+});
+
 test('CodeBuddy resolves Node.js for a minimal PATH and reports a missing runtime', { skip: process.platform === 'win32' }, async t => {
     const f = await gatewayFixture(t, async () => Response.json({ choices: [{ message: { content: 'existing upstream' } }] }));
     const cli = path.join(f.directory, 'codebuddy-node');

@@ -262,6 +262,22 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
         if (priority.include_custom && state.custom_base_url) entries.push({ name: '__custom__', label: `局域网 ${state.custom_base_url}`, enabled: !priority.disabled.includes('__custom__'), active: state.mode === 'custom' });
         return entries;
     }
+    // CodeBuddy 账号只绑定单一模型；模型不匹配时从常规优先级账号中选择兼容出口（优先固定模型一致）。
+    async function codeBuddyFallbackAccount(state, model, excludeName) {
+        const entries = (await priorityEntries(state))
+            .filter(item => item.enabled && item.name !== excludeName && item.name !== '__custom__');
+        let fallback = null;
+        for (const entry of entries) {
+            const file = accountPath(state, entry.name);
+            const record = await readJSON(file).catch(() => null);
+            if (!record || isCodeBuddy(record)) continue;
+            if (isDeepSeek(record) && String(record.fixed_model ?? '').trim() === model)
+                return { name: entry.name, file };
+            if (!fallback) fallback = { name: entry.name, file };
+        }
+        return fallback;
+    }
+
     async function selectNext(state, current) {
         const entries = await priorityEntries(state);
         const enabled = entries.filter(item => item.enabled);
@@ -973,6 +989,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             shouldRecord = route[1] !== 'models';
             name = state.selected_file;
             let file = accountPath(state, name);
+            let prefetchedRequest = null;
+            let preserveSelection = false;
             const stored = name.endsWith(codeBuddySuffix) ? await readJSON(file).catch(() => null) : null;
             if (isCodeBuddy(stored)) {
                 const settings = codeBuddySettings(stored);
@@ -987,56 +1005,70 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const chat = route[1] === 'chat/completions';
                 if (requestBody.stream != null && typeof requestBody.stream !== 'boolean')
                     throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
-                const prompt = codeBuddyPrompt(requestBody, chat);
-                controller = new AbortController();
-                controllers.add(controller);
-                response.once('close', () => { if (!response.writableEnded) controller.abort(); });
-                if (response.destroyed) controller.abort();
-                metrics.in_flight++;
-                active = true;
-                pendingRequest = new Promise(resolve => { finishRequest = resolve; });
-                pendingRequests.add(pendingRequest);
-                const reply = await runCodeBuddy(settings, prompt, controller.signal);
-                const id = (chat ? 'chatcmpl_' : 'resp_') + randomUUID();
-                const created = Math.floor(Date.now() / 1000);
-                const message = { id: 'msg_' + randomUUID(), type: 'message', role: 'assistant', status: 'completed',
-                    content: [{ type: 'output_text', text: reply, annotations: [] }] };
-                const completed = chat
-                    ? { id, object: 'chat.completion', created, model: settings.model,
-                        choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }
-                    : { id, object: 'response', created_at: created, model: settings.model, status: 'completed', output: [message] };
-                if (!requestBody.stream) sendJSON(response, 200, completed);
-                else {
-                    response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
-                    if (chat) {
-                        const chunk = (delta, finish_reason) => 'data: ' + JSON.stringify({ id, object: 'chat.completion.chunk',
-                            created, model: settings.model, choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
-                        response.write(chunk({ role: 'assistant', content: reply }, null));
-                        response.end(chunk({}, 'stop') + 'data: [DONE]\n\n');
-                    } else {
-                        let sequence_number = 0;
-                        const event = (type, data) => response.write('event: ' + type + '\ndata: ' +
-                            JSON.stringify({ type, sequence_number: sequence_number++, ...data }) + '\n\n');
-                        event('response.created', { response: { ...completed, status: 'in_progress', output: [] } });
-                        event('response.output_item.added', { output_index: 0, item: { ...message, status: 'in_progress', content: [] } });
-                        event('response.content_part.added', { output_index: 0, item_id: message.id, content_index: 0,
-                            part: { type: 'output_text', text: '', annotations: [] } });
-                        event('response.output_text.delta', { output_index: 0, item_id: message.id, content_index: 0, delta: reply });
-                        event('response.output_text.done', { output_index: 0, item_id: message.id, content_index: 0, text: reply });
-                        event('response.content_part.done', { output_index: 0, item_id: message.id, content_index: 0, part: message.content[0] });
-                        event('response.output_item.done', { output_index: 0, item: message });
-                        event('response.completed', { response: completed });
-                        response.end();
+                const requestedModel = typeof requestBody.model === 'string' ? requestBody.model.trim() : '';
+                if (requestedModel && requestedModel !== settings.model) {
+                    // 客户端请求的是其他模型时不能由 WorkBuddy/CodeBuddy 账号代答，改走常规出口账号。
+                    const fallback = await codeBuddyFallbackAccount(state, requestedModel, name);
+                    if (!fallback)
+                        throw new ProxyError(`CodeBuddy 账号仅支持模型 ${settings.model}，且没有支持模型 ${requestedModel} 的其他可用出口账号。`,
+                            'codebuddy_model_mismatch', 400);
+                    name = fallback.name;
+                    file = fallback.file;
+                    prefetchedRequest = requestBody;
+                    preserveSelection = true;
+                } else {
+                    const prompt = codeBuddyPrompt(requestBody, chat);
+                    controller = new AbortController();
+                    controllers.add(controller);
+                    response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+                    if (response.destroyed) controller.abort();
+                    metrics.in_flight++;
+                    active = true;
+                    pendingRequest = new Promise(resolve => { finishRequest = resolve; });
+                    pendingRequests.add(pendingRequest);
+                    const reply = await runCodeBuddy(settings, prompt, controller.signal);
+                    const id = (chat ? 'chatcmpl_' : 'resp_') + randomUUID();
+                    const created = Math.floor(Date.now() / 1000);
+                    const message = { id: 'msg_' + randomUUID(), type: 'message', role: 'assistant', status: 'completed',
+                        content: [{ type: 'output_text', text: reply, annotations: [] }] };
+                    const completed = chat
+                        ? { id, object: 'chat.completion', created, model: settings.model,
+                            choices: [{ index: 0, message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }
+                        : { id, object: 'response', created_at: created, model: settings.model, status: 'completed', output: [message] };
+                    if (!requestBody.stream) sendJSON(response, 200, completed);
+                    else {
+                        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+                        if (chat) {
+                            const chunk = (delta, finish_reason) => 'data: ' + JSON.stringify({ id, object: 'chat.completion.chunk',
+                                created, model: settings.model, choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+                            response.write(chunk({ role: 'assistant', content: reply }, null));
+                            response.end(chunk({}, 'stop') + 'data: [DONE]\n\n');
+                        } else {
+                            let sequence_number = 0;
+                            const event = (type, data) => response.write('event: ' + type + '\ndata: ' +
+                                JSON.stringify({ type, sequence_number: sequence_number++, ...data }) + '\n\n');
+                            event('response.created', { response: { ...completed, status: 'in_progress', output: [] } });
+                            event('response.output_item.added', { output_index: 0, item: { ...message, status: 'in_progress', content: [] } });
+                            event('response.content_part.added', { output_index: 0, item_id: message.id, content_index: 0,
+                                part: { type: 'output_text', text: '', annotations: [] } });
+                            event('response.output_text.delta', { output_index: 0, item_id: message.id, content_index: 0, delta: reply });
+                            event('response.output_text.done', { output_index: 0, item_id: message.id, content_index: 0, text: reply });
+                            event('response.content_part.done', { output_index: 0, item_id: message.id, content_index: 0, part: message.content[0] });
+                            event('response.output_item.done', { output_index: 0, item: message });
+                            event('response.completed', { response: completed });
+                            response.end();
+                        }
                     }
+                    metrics.last_account = name;
+                    metrics.completed_requests++;
+                    return;
                 }
-                metrics.last_account = name;
-                metrics.completed_requests++;
-                return;
             }
             const queue = (await priorityEntries(state)).filter(item => item.enabled).map(item => item.name);
             // 每轮重试都从第一个启用的优先级账号开始；手动选中的排除账号保留为最后兜底。
-            const accountOrder = normalizePrioritySettings(state.priority).enabled
-                ? (queue.includes(name) ? queue : [name, ...queue]) : [name];
+            const accountOrder = preserveSelection ? [name, ...queue.filter(item => item !== name)]
+                : normalizePrioritySettings(state.priority).enabled
+                    ? (queue.includes(name) ? queue : [name, ...queue]) : [name];
             const triedAccounts = new Set();
             let record;
             async function switchQueuedAccount({ allowKeepAlive = false } = {}) {
@@ -1084,7 +1116,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         file = nextFile;
                         record = nextRecord;
                         scheduler.register(name, usageAccount(name, record).id);
-                        if (name !== '__custom__') await locked(path.join(directory, 'state.mutex'), async () => { const latest = await readJSON(statePath); latest.selected_file = name; await writeJSON(statePath, latest); });
+                        if (name !== '__custom__' && !preserveSelection) await locked(path.join(directory, 'state.mutex'), async () => { const latest = await readJSON(statePath); latest.selected_file = name; await writeJSON(statePath, latest); });
                         return true;
                     } catch (error) {
                         lease.release(undefined, false);
@@ -1116,7 +1148,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             let upstreamStream = false;
             let workBuddyInput = null;
             if (request.method === 'POST') {
-                const input = await bodyJSON(request);
+                const input = prefetchedRequest ?? await bodyJSON(request);
+                prefetchedRequest = null;
                 requestBody = input;
                 scheduleInput = input;
                 requestModel = typeof input.model === 'string' ? input.model : null;
