@@ -6,7 +6,8 @@ import path from 'node:path';
 import { createGateway } from '../proxy/server.mjs';
 import { readJSON, writeJSON } from '../proxy/storage.mjs';
 import { refreshAll } from '../proxy/refresh-service.mjs';
-import { normalizeWorkBuddyModel, workBuddyModelList, workBuddyDefaultModel, workBuddyFileName, isWorkBuddy } from '../proxy/workbuddy.mjs';
+import { normalizeWorkBuddyModel, workBuddyModelList, workBuddyDefaultModel, workBuddyFileName, isWorkBuddy,
+    isWorkBuddyDesktopInfo, workBuddyDesktopSummary } from '../proxy/workbuddy.mjs';
 import { responsesToChat, sanitizeSystemText } from '../proxy/workbuddy-wire.mjs';
 import { usageAccount } from '../proxy/statistics.mjs';
 
@@ -113,6 +114,56 @@ test('WorkBuddy model catalog covers product models and validates selections', (
     assert.equal(workBuddyFileName('night.workbuddy.json'), 'night.workbuddy.json');
     assert.equal(isWorkBuddy({ accessToken: 'a', refreshToken: 'b' }), true);
     assert.equal(isWorkBuddy({ provider: 'deepseek', accessToken: 'a', refreshToken: 'b' }), false);
+    // 按内容识别任意文件名的明文令牌：下划线结构与带 WorkBuddy 签发者的 tokens.* 结构。
+    const issuer = 'https://www.workbuddy.cn/auth/realms/copilot';
+    assert.equal(isWorkBuddy({ access_token: 'a', refresh_token: 'b' }), true);
+    assert.equal(isWorkBuddy({ tokens: { access_token: jwt({ iss: issuer, exp: now() + 100 }),
+        refresh_token: jwt({ iss: issuer, exp: now() + 200 }) } }), true);
+    assert.equal(isWorkBuddy({ tokens: { access_token: jwt({ iss: 'https://auth.openai.com', exp: now() + 100 }),
+        refresh_token: jwt({ iss: 'https://auth.openai.com', exp: now() + 200 }) } }), false);
+    assert.equal(isWorkBuddy({ OPENAI_API_KEY: 'sk-test', tokens: { access_token: jwt({ iss: issuer }),
+        refresh_token: jwt({ iss: issuer }) } }), false);
+    // 桌面端加密授权文件：可识别结构并读取明文元数据，但不会误判为普通明文令牌。
+    const expires = now();
+    const desktop = { auth: { accessToken: { $wbEncrypted: 1, envelope: 'e' }, refreshToken: { $wbEncrypted: 1, envelope: 'e' },
+        domain: 'www.workbuddy.cn', expiresAt: (expires + 10) * 1000, refreshExpiresAt: (expires + 20) * 1000 },
+        account: { uid: 'wb-user-1', loginMethod: 'wechat' } };
+    assert.equal(isWorkBuddyDesktopInfo(desktop), true);
+    assert.equal(isWorkBuddyDesktopInfo({ auth: { accessToken: 'a', refreshToken: 'b' } }), false);
+    assert.equal(isWorkBuddy(desktop), false);
+    assert.deepEqual(workBuddyDesktopSummary(desktop), { uid: 'wb-user-1', loginMethod: 'wechat', domain: 'www.workbuddy.cn',
+        accessTokenExpiresAt: expires + 10, refreshTokenExpiresAt: expires + 20 });
+});
+
+test('auth directory auto-detects WorkBuddy token files by content and flags encrypted desktop files', async t => {
+    const issuer = 'https://www.workbuddy.cn/auth/realms/copilot';
+    const expires = now();
+    const desktop = { auth: { accessToken: { $wbEncrypted: 1, envelope: 'e' }, refreshToken: { $wbEncrypted: 1, envelope: 'e' },
+        domain: 'www.workbuddy.cn', expiresAt: (expires + 3600) * 1000, refreshExpiresAt: (expires + 7200) * 1000 },
+        account: { uid: 'wb-user-1', loginMethod: 'wechat' } };
+    const f = await fixture(t, { auth: null, files: {
+        'my-wb-token.json': rawAuth(), // 任意文件名、原始提取结构
+        'wrapped.json': { tokens: { access_token: jwt({ iss: issuer, sub: 'wb-user-1', exp: expires + 3600 }),
+            refresh_token: jwt({ iss: issuer, sub: 'wb-user-1', exp: expires + 7200 }) } },
+        'chatgpt.json': { OPENAI_API_KEY: '', tokens: { access_token: jwt({ iss: 'https://auth.openai.com', exp: expires + 3600 }),
+            refresh_token: jwt({ iss: 'https://auth.openai.com', exp: expires + 7200 }) } },
+        'workbuddy-desktop.info': desktop,
+        'desktop-copy.json': desktop,
+    } });
+    const result = await (await f.call('/admin/accounts')).json();
+    const byName = Object.fromEntries(result.accounts.map(item => [item.name, item]));
+    assert.equal(byName['my-wb-token.json'].provider, 'workbuddy');
+    assert.equal(byName['my-wb-token.json'].workbuddy.profile.nickname, 'Tester');
+    assert.equal(byName['my-wb-token.json'].model, workBuddyDefaultModel);
+    assert.equal(byName['wrapped.json'].provider, 'workbuddy');
+    assert.equal(byName['chatgpt.json'].provider, 'openai');
+    assert.equal(byName['workbuddy-desktop.info'], undefined);
+    assert.equal(byName['desktop-copy.json'], undefined);
+    const desktopFiles = Object.fromEntries(result.workbuddy_desktop.map(item => [item.name, item]));
+    assert.equal(desktopFiles['workbuddy-desktop.info'].uid, 'wb-user-1');
+    assert.equal(desktopFiles['workbuddy-desktop.info'].loginMethod, 'wechat');
+    assert.equal(desktopFiles['workbuddy-desktop.info'].accessTokenExpiresAt, expires + 3600);
+    assert.equal(desktopFiles['desktop-copy.json'].refreshTokenExpiresAt, expires + 7200);
 });
 
 test('Responses requests are translated to WorkBuddy Chat Completions wire format', () => {
@@ -148,8 +199,8 @@ test('Responses requests are translated to WorkBuddy Chat Completions wire forma
 
 test('selected WorkBuddy account proxies chat, Responses, models, usage and statistics', async t => {
     const upstream = fakeUpstream();
-    const f = await fixture(t, { upstream });
     const auth = rawAuth();
+    const f = await fixture(t, { upstream, auth });
 
     // Chat Completions 非流式：聚合上游流式分片为普通 JSON；请求的模型不在 WorkBuddy 清单中时回退到账号模型。
     const chat = await f.call('/v1/chat/completions', { model: 'gpt-6.2-sol', messages: [

@@ -28,6 +28,8 @@ let editingDeepSeek = false;
 let savingDeepSeek = false;
 let requestLogs = [], requestLogsPage = 1, requestLogsTotalPages = 1, requestLogsTotal = 0, requestLogsFilter = 'all', requestLogsLoading = false;
 let priorityData = { priority: { enabled: true }, entries: [] };
+// 授权目录中检测到的 WorkBuddy 桌面端加密授权文件（令牌不可直接代理，仅作提示）。
+let workBuddyDesktopFiles = [];
 
 function renderCapacityRetrySettings(settings = health?.capacity_retry || { enabled: true, min_seconds: 1, max_seconds: 5, max_retries: 5 }) {
     document.querySelector('#capacity-retry-enabled').checked = settings.enabled !== false;
@@ -1363,8 +1365,33 @@ function windowMetric(title, window) {
         reset ? `刷新 ${date(reset)}` : '刷新时间不可用', remaining === null ? '' : remaining <= 20 ? 'danger' : remaining <= 50 ? 'warning' : 'good', resetColor(reset));
 }
 
+// 展示授权目录中识别到的 WorkBuddy 桌面端加密授权文件，提示用户改用明文令牌 JSON。
+function renderWorkBuddyDesktop() {
+    const target = document.querySelector('#workbuddy-desktop-detected');
+    if (!target) return;
+    if (!workBuddyDesktopFiles.length) { target.replaceChildren(); return; }
+    target.replaceChildren(...workBuddyDesktopFiles.map(file => {
+        const card = element('section', 'card account-card workbuddy-desktop-notice');
+        const header = element('div', 'card-header');
+        const label = element('div');
+        label.append(element('span', 'account-name', file.name), element('span', 'plan', 'WorkBuddy 桌面授权 · 已加密'));
+        header.append(label);
+        const expiry = [
+            file.accessTokenExpiresAt ? `${tr('会话令牌')} ${date(file.accessTokenExpiresAt, false)}` : null,
+            file.refreshTokenExpiresAt ? `${tr('刷新令牌')} ${date(file.refreshTokenExpiresAt, false)}` : null,
+        ].filter(Boolean).join(' · ');
+        card.append(header,
+            element('p', 'muted', tr('账号：') + (file.uid || '—') + (file.loginMethod ? ` · ${file.loginMethod}` : '')),
+            expiry ? element('p', 'muted', expiry) : element('span'),
+            element('p', 'card-status error', tr('此文件中的令牌已加密，不能直接作为代理账号。请导入明文的 WorkBuddy 授权 JSON（包含 accessToken 与 refreshToken），或将明文文件放入授权目录。')));
+        return card;
+    }));
+}
+
 function render() {
     const { scrollX, scrollY } = window;
+    // 单测会单独注入 render 片段，这里做存在性保护。
+    if (typeof renderWorkBuddyDesktop === 'function') renderWorkBuddyDesktop();
     renderAccounts(accounts, false);
     renderAccounts(document.querySelector('#codex-accounts'), true);
     window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
@@ -1707,6 +1734,7 @@ async function refresh() {
         await updateHealth();
         const [result, priority] = await Promise.all([call('accounts'), call('priority')]);
         items = result.accounts;
+        workBuddyDesktopFiles = Array.isArray(result.workbuddy_desktop) ? result.workbuddy_desktop : [];
         priorityData = priority;
         document.querySelector('#directory-path').textContent = result.authDirectory;
         document.querySelector('#codex-directory-path').textContent = result.authDirectory;

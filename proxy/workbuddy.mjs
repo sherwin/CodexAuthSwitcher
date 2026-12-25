@@ -74,12 +74,52 @@ export function workBuddyTokens(record) {
     return { access_token: typeof access === 'string' ? access : '', refresh_token: typeof refresh === 'string' ? refresh : '' };
 }
 
-// provider 显式标记为 workbuddy，或未标记 provider 但使用 WorkBuddy 提取器产出的 {accessToken, refreshToken} 结构。
+// 通过 JWT 签发者识别 WorkBuddy 会话令牌（iss 为 WorkBuddy Keycloak realm），
+// 用于区分 files 中形如 ChatGPT auth.json 的 tokens.* 结构。
+function isWorkBuddyIssuer(token) {
+    const issuer = decodeClaims(token).iss;
+    return typeof issuer === 'string' && /^https?:\/\/(www\.)?workbuddy\.cn\/auth\/realms\//i.test(issuer);
+}
+
+// 按内容智能识别 WorkBuddy 授权文件，不依赖文件名与 provider 标记：
+//   - 显式 provider: "workbuddy"；
+//   - 原始提取文件 {accessToken, refreshToken}（驼峰/下划线均可，任意文件名）；
+//   - tokens.access_token / tokens.refresh_token 且 JWT 由 WorkBuddy 签发（未被钉死为其他 provider）。
 export function isWorkBuddy(record) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
     if (record.provider === 'workbuddy') return true;
     if (record.provider) return false;
-    return typeof record.accessToken === 'string' && typeof record.refreshToken === 'string';
+    if (typeof record.accessToken === 'string' && typeof record.refreshToken === 'string') return true;
+    if (typeof record.access_token === 'string' && typeof record.refresh_token === 'string') return true;
+    const tokens = workBuddyTokens(record);
+    if (!tokens.access_token || !tokens.refresh_token) return false;
+    if (record.OPENAI_API_KEY || record.DEEPSEEK_API_KEY || record.api_key) return false;
+    return isWorkBuddyIssuer(tokens.access_token) || isWorkBuddyIssuer(tokens.refresh_token);
+}
+
+// WorkBuddy 桌面端加密授权文件（~/workbuddy/auth/workbuddy-desktop.info）：
+// 令牌字段带 $wbEncrypted envelope，无法脱离 WorkBuddy 运行时解密；这里只识别并读取明文元数据。
+export function isWorkBuddyDesktopInfo(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const auth = raw.auth;
+    if (!auth || typeof auth !== 'object' || Array.isArray(auth)) return false;
+    const encrypted = value => Boolean(value) && typeof value === 'object' &&
+        (value.$wbEncrypted === 1 || typeof value.envelope === 'string');
+    return encrypted(auth.accessToken) && encrypted(auth.refreshToken);
+}
+
+export function workBuddyDesktopSummary(raw) {
+    const auth = raw?.auth && typeof raw.auth === 'object' ? raw.auth : {};
+    const account = raw?.account && typeof raw.account === 'object' ? raw.account : {};
+    const toSeconds = value => {
+        const ms = Number(value);
+        return Number.isFinite(ms) && ms > 0 ? Math.floor((ms > 1e12 ? ms : ms * 1000) / 1000) : null;
+    };
+    return { uid: typeof account.uid === 'string' ? account.uid : '',
+        loginMethod: typeof account.loginMethod === 'string' ? account.loginMethod : '',
+        domain: typeof auth.domain === 'string' ? auth.domain : '',
+        accessTokenExpiresAt: toSeconds(auth.expiresAt),
+        refreshTokenExpiresAt: toSeconds(auth.refreshExpiresAt) };
 }
 
 export function workBuddySettings(record) {

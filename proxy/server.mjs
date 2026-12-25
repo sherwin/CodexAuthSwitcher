@@ -30,7 +30,7 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
 import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
 import { isWorkBuddy, ensureWorkBuddyRecord, workBuddySettings, workBuddyUsage, workBuddyModelList,
     workBuddyAccountStatus, workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
-    normalizeWorkBuddyRecord, workBuddyFileName } from './workbuddy.mjs';
+    normalizeWorkBuddyRecord, workBuddyFileName, isWorkBuddyDesktopInfo, workBuddyDesktopSummary } from './workbuddy.mjs';
 import { proxyWorkBuddy, resolveWorkBuddyModel } from './workbuddy-proxy.mjs';
 
 const codeBuddySuffix = '.codebuddy.json';
@@ -600,9 +600,23 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             }
             if (url.pathname === '/admin/accounts' && request.method === 'GET') {
                 const accounts = [];
+                const workBuddyDesktop = [];
                 for (const entry of await fs.readdir(state.auth_directory, { withFileTypes: true })) {
-                    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+                    if (!entry.isFile()) continue;
+                    // 非 .json 文件只识别 WorkBuddy 桌面加密授权文件（如 workbuddy-desktop.info），帮助用户确认放错文件类型。
+                    if (!entry.name.endsWith('.json')) {
+                        if (!entry.name.endsWith('.info')) continue;
+                        const raw = await readJSON(path.join(state.auth_directory, entry.name)).catch(() => null);
+                        if (isWorkBuddyDesktopInfo(raw)) {
+                            workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(raw) });
+                        }
+                        continue;
+                    }
                     const record = await readJSON(accountPath(state, entry.name)).catch(() => ({}));
+                    if (isWorkBuddyDesktopInfo(record)) {
+                        workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(record) });
+                        continue;
+                    }
                     const stat = await fs.stat(accountPath(state, entry.name));
                     let base;
                     if (isDeepSeek(record)) {
@@ -627,6 +641,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const order = (await priorityEntries(state)).map(item => item.name);
                 accounts.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
                 sendJSON(response, 200, { accounts,
+                    ...(workBuddyDesktop.length ? { workbuddy_desktop: workBuddyDesktop } : {}),
                     authDirectory: state.auth_directory });
                 return;
             }

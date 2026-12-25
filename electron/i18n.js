@@ -14,6 +14,8 @@
         '会话令牌': 'Session token', '刷新令牌': 'Refresh token', 'API Key 到期': 'API key expires',
         '到期时间未知': 'Expiry unknown', '使用时自动创建': 'Created automatically when used', '自动重铸': 'auto-renewed',
         '账号：': 'Account: ', '查询授权状态中…': 'Checking authorization…',
+        'WorkBuddy 桌面授权 · 已加密': 'WorkBuddy desktop auth · encrypted',
+        '此文件中的令牌已加密，不能直接作为代理账号。请导入明文的 WorkBuddy 授权 JSON（包含 accessToken 与 refreshToken），或将明文文件放入授权目录。': 'Tokens in this file are encrypted and cannot be used by the proxy directly. Import a plaintext WorkBuddy auth JSON (with accessToken and refreshToken) or place that plaintext file in the auth directory.',
         '请填写 WorkBuddy 账号名称。': 'Enter a WorkBuddy account name.',
         '请导入有效的 WorkBuddy 授权文件。': 'Import a valid WorkBuddy auth file.',
         'WorkBuddy 授权已失效，请重新导入授权文件。': 'WorkBuddy authorization is no longer valid. Import the auth file again.',
