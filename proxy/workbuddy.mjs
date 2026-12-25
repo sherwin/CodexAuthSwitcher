@@ -14,6 +14,7 @@ import { workbuddyModels } from './workbuddy-models.mjs';
 export const workBuddyBase = 'https://www.workbuddy.cn';
 export const workBuddyMintPath = '/v2/api-keys';
 export const workBuddyChatPath = '/v2/chat/completions';
+export const workBuddyCreditsPath = '/billing/meter/get-user-resource-summary';
 export const workBuddyRefreshPath = '/auth-v2/realms/copilot/protocol/openid-connect/token';
 export const workBuddyAppVersion = '5.13.2';
 export const workBuddyKeyName = 'codex-auth-switcher';
@@ -294,6 +295,84 @@ export async function mintWorkBuddyKey(accessToken, fetchUpstream, { signal } = 
     return { key, expires_at: data.expires_at || new Date(expiresTs * 1000).toISOString(), expires_ts: expiresTs };
 }
 
+// 积分接口的容量字段可能带浮点误差（如 339.66000052），统一保留两位小数。
+function creditNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? Math.round(number * 100) / 100 : 0;
+}
+
+function creditSum(list, field) {
+    return (list || []).reduce((sum, item) => {
+        const number = Number(item?.[field]);
+        return Number.isFinite(number) && number > 0 ? sum + number : sum;
+    }, 0);
+}
+
+function creditItems(list, map) {
+    if (!Array.isArray(list)) return [];
+    return list.map(map).filter(item => item.total > 0 || item.remaining > 0 || item.used > 0);
+}
+
+// 解析「剩余积分」响应（/billing/meter/get-user-resource-summary）。
+// 返回值同时给出总量/已用/剩余与按积分组、按资源包的明细。
+export function parseWorkBuddyCredits(payload) {
+    if (!payload || typeof payload !== 'object' || Number(payload.code) !== 0 || !payload.data || typeof payload.data !== 'object') {
+        throw new ProxyError('WorkBuddy 积分响应无效。', 'workbuddy_credits_invalid', 502);
+    }
+    const data = payload.data;
+    const rawPackages = Array.isArray(data.Packages) ? data.Packages : [];
+    const rawGroups = Array.isArray(data.CreditGroups) ? data.CreditGroups : [];
+    const packages = creditItems(rawPackages, item => ({
+        code: typeof item?.PackageCode === 'string' ? item.PackageCode : '',
+        total: creditNumber(item?.CycleTotalCapacity),
+        remaining: creditNumber(item?.CycleRemainCapacity),
+        used: creditNumber(item?.CycleUsedCapacity),
+        unit: typeof item?.CapacityUnit === 'string' ? item.CapacityUnit : 'credits',
+    }));
+    const groups = creditItems(rawGroups, item => ({
+        kind: typeof item?.Kind === 'string' ? item.Kind : '',
+        name: typeof item?.Name === 'string' ? item.Name : '',
+        total: creditNumber(item?.CycleTotalCapacity),
+        remaining: creditNumber(item?.CycleRemainCapacity),
+        used: creditNumber(item?.CycleUsedCapacity),
+    }));
+    // 总量优先按积分组求和（覆盖套餐/赠送/购买/模型专属所有分组），没有分组时退回资源包。
+    const rows = rawGroups.length ? rawGroups : rawPackages;
+    const total = creditNumber(creditSum(rows, 'CycleTotalCapacity'));
+    const remaining = rows.length ? creditNumber(creditSum(rows, 'CycleRemainCapacity'))
+        : creditNumber(data.TotalCredits);
+    const used = creditNumber(creditSum(rows, 'CycleUsedCapacity'));
+    return { remaining, total, used, unit: packages[0]?.unit || 'credits',
+        plan: typeof data.SubscriptionPackageName === 'string' ? data.SubscriptionPackageName : '',
+        isPaidUser: Boolean(data.IsPaidUser), packages, groups };
+}
+
+// 查询账号剩余积分（使用会话 accessToken；ck_ Key 不用于计费查询）。
+export async function fetchWorkBuddyCredits(accessToken, fetchUpstream, { signal } = {}) {
+    if (!accessToken) {
+        throw new ProxyError('WorkBuddy 授权已失效，请重新导入授权文件。', 'workbuddy_login_required', 401);
+    }
+    let response;
+    try {
+        response = await fetchUpstream(`${workBuddyBase}${workBuddyCreditsPath}`, {
+            method: 'POST', redirect: 'manual', signal: signal || AbortSignal.timeout(20000),
+            headers: productHeaders(accessToken, { 'Content-Type': 'application/json', 'Accept-Language': 'zh' }),
+            body: '{}',
+        });
+    } catch (error) {
+        throw new ProxyError(`WorkBuddy 积分查询失败：${error.message}`, 'workbuddy_credits_failed', 502);
+    }
+    const payload = await readResponseJSON(response);
+    if (response.status === 401) {
+        throw new ProxyError('WorkBuddy 授权已失效，请重新导入授权文件。', 'workbuddy_login_required', 401);
+    }
+    if (!response.ok) {
+        throw new ProxyError(`WorkBuddy 积分查询失败（HTTP ${response.status}）。`, 'workbuddy_credits_failed',
+            response.status >= 400 && response.status < 600 ? response.status : 502);
+    }
+    return { ...parseWorkBuddyCredits(payload), fetchedAt: new Date().toISOString() };
+}
+
 // 用 refreshToken 调 WorkBuddy 的 OAuth 令牌端点换取新令牌（可能同时轮换 refreshToken）。
 export async function refreshWorkBuddyToken(refreshToken, fetchUpstream, { signal } = {}) {
     const fields = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken });
@@ -381,13 +460,14 @@ export async function ensureWorkBuddyRecord(file, record, fetchUpstream, { force
     return next;
 }
 
-// 账号卡片「刷新状态」返回的数据结构（无官方额度接口：展示授权/密钥到期时间）。
-export function workBuddyUsage(record) {
+// 账号卡片「刷新状态」返回的数据结构：到期信息 + 剩余积分（查询失败时保留到期信息并附错误）。
+export function workBuddyUsage(record, { credits = null, creditsError = '' } = {}) {
     const settings = workBuddySettings(record);
     const expiry = workBuddyExpiry(record);
     return { data: null, subscription: null, fetchedAt: new Date().toISOString(),
         tokenExpiresAt: expiry.accessTokenExpiresAt,
-        workbuddy: { model: settings.model, ...expiry, profile: workBuddyProfile(record), models: workBuddyModelList() } };
+        workbuddy: { model: settings.model, ...expiry, profile: workBuddyProfile(record), models: workBuddyModelList(),
+            credits, ...(creditsError ? { creditsError } : {}) } };
 }
 
 // 读取 WorkBuddy 账号文件并确保凭据（供 select / usage / renew 等管理操作复用）。

@@ -11,6 +11,11 @@
         '正在验证 WorkBuddy 授权并创建 API Key…': 'Verifying WorkBuddy authorization and creating an API key…',
         'WorkBuddy 账号已保存。': 'WorkBuddy account saved.', '检测授权': 'Check authorization',
         '正在验证 WorkBuddy 授权…': 'Verifying WorkBuddy authorization…', 'WorkBuddy 授权有效。': 'WorkBuddy authorization is valid.',
+        '剩余积分': 'Remaining credits',
+        '积分构成：': 'Credit breakdown: ',
+        'WorkBuddy 积分查询失败。': 'Failed to query WorkBuddy credits.',
+        'WorkBuddy 积分查询失败：': 'Failed to query WorkBuddy credits: ',
+        'WorkBuddy 积分响应无效。': 'Invalid WorkBuddy credits response.',
         '会话令牌': 'Session token', '刷新令牌': 'Refresh token', 'API Key 到期': 'API key expires',
         '到期时间未知': 'Expiry unknown', '使用时自动创建': 'Created automatically when used', '自动重铸': 'auto-renewed',
         '更新授权': 'Update authorization', '刷新 WorkBuddy 会话令牌并重新创建 API Key': 'Refresh the WorkBuddy session token and recreate the API key',
@@ -302,6 +307,9 @@
             .replace(/^正在写入 (.+) 的 Codex 授权文件…$/, 'Writing the Codex auth file for $1…')
             .replace(/^代理出口已切换到 (.+)，新请求立即生效；Codex 直连授权未改变。$/, 'Proxy account switched to $1; new requests use it immediately. Direct Codex auth is unchanged.')
             .replace(/^刷新 (.+) 的额度和状态$/, 'Refresh usage and status for $1')
+            .replace(/^共 ([\d,.]+) · 已用 ([\d,.]+)$/, 'Total $1 · used $2')
+            .replace(/^WorkBuddy 积分查询失败：(.+)$/, 'Failed to query WorkBuddy credits: $1')
+            .replace(/^WorkBuddy 积分查询失败（HTTP (\d+)）。$/, 'Failed to query WorkBuddy credits (HTTP $1).')
             .replace(/^最近过期时间 (.+)$/, 'Nearest expiry $1')
             .replace(/^已更新 (.+) 保存$/, 'Updated $1 · saved')
             .replace(/^点击「刷新额度」重试（(.+)）$/, 'Click “Refresh usage” to retry ($1)')

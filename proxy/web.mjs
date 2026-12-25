@@ -114,6 +114,11 @@ export async function createWeb({ directory = defaultDirectory, password, host =
                 catch (e) { if (e.code !== 'ENOENT') throw e; }
                 await writeJSON(file, workbuddy || record); send(200, { ok: true }); return;
             }
+            // 查询指定 WorkBuddy 账号的剩余积分（透传为 /admin/workbuddy 的 credits 操作）。
+            if (req.method === 'POST' && req.url === '/api/workbuddy/credits') {
+                const data = await body(req);
+                return send(200, await call('/admin/workbuddy', { ...(data && typeof data === 'object' ? data : {}), credits: true }));
+            }
             const requestUrl = new URL(req.url, 'http://localhost');
             const route = routes.get(req.method + ' ' + (requestUrl.pathname === '/api/statistics' ? requestUrl.pathname : req.url));
             if (!route) return send(404, { error: 'Not found' });

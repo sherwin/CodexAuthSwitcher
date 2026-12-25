@@ -65,9 +65,25 @@ function chatStream({ content = 'Hello', reasoning = '', finish = 'stop', prompt
 
 // 模拟 WorkBuddy 上游：/v2/api-keys 铸造 ck_、Keycloak 刷新令牌、/v2/chat/completions 流式返回。
 function fakeUpstream(options = {}) {
-    const calls = { mint: [], refresh: [], chat: [] };
+    const calls = { mint: [], refresh: [], chat: [], credits: [] };
     const handler = async (url, init = {}) => {
         const target = String(url);
+        if (target.endsWith('/billing/meter/get-user-resource-summary')) {
+            calls.credits.push({ url: target, method: init.method, headers: init.headers, body: init.body });
+            if (options.credits) return options.credits(calls.credits.length, init);
+            return Response.json({ code: 0, data: {
+                TotalCredits: '1939.66', SubscriptionPackageName: '体验版', IsPaidUser: false,
+                Packages: [
+                    { PackageCode: 'TCACA_code_007_nzdH5h4Nl0', CycleTotalCapacity: '1900', CycleRemainCapacity: '1600',
+                        CycleUsedCapacity: '300', CapacityUnit: 'credits', TotalCount: 19 },
+                    { PackageCode: 'TCACA_code_008_cfWoLwvjU4', CycleTotalCapacity: '500', CycleRemainCapacity: '339.66',
+                        CycleUsedCapacity: '160.34', CapacityUnit: 'credits', TotalCount: 1 }],
+                CreditGroups: [
+                    { Kind: 'plan_base', Name: '套餐基础积分', CycleTotalCapacity: '500', CycleRemainCapacity: '339.66',
+                        CycleUsedCapacity: '160.34' },
+                    { Kind: 'benefit', Name: '平台奖励积分', CycleTotalCapacity: '1900', CycleRemainCapacity: '1600',
+                        CycleUsedCapacity: '300' }] } });
+        }
         if (target.endsWith('/v2/api-keys')) {
             const body = init.body ? JSON.parse(init.body) : {};
             calls.mint.push({ url: target, method: init.method, headers: init.headers, body });
@@ -301,7 +317,7 @@ test('selected WorkBuddy account proxies chat, Responses, models, usage and stat
     assert.equal(models.object, 'list');
     assert.ok(models.data.some(model => model.id === 'hy4flash-free' && model.owned_by === 'workbuddy'));
 
-    // 账号列表、健康检查与刷新状态（无官方额度接口，展示到期时间与账号信息）。
+    // 账号列表、健康检查与刷新状态（含官方剩余积分汇总）。
     const accounts = await (await f.call('/admin/accounts')).json();
     const item = accounts.accounts.find(account => account.name === 'wb.workbuddy.json');
     assert.equal(item.provider, 'workbuddy');
@@ -318,6 +334,21 @@ test('selected WorkBuddy account proxies chat, Responses, models, usage and stat
     assert.equal(usage.workbuddy.model, 'hy4flash-free');
     assert.ok(usage.workbuddy.models.some(model => model.id === 'hy4flash-free'));
     assert.equal(usage.tokenExpiresAt, item.workbuddy.accessTokenExpiresAt);
+    assert.equal(usage.workbuddy.credits.remaining, 1939.66);
+    assert.equal(usage.workbuddy.credits.total, 2400);
+    assert.equal(usage.workbuddy.credits.used, 460.34);
+    assert.equal(usage.workbuddy.credits.plan, '体验版');
+    assert.equal(usage.workbuddy.credits.packages.length, 2);
+    assert.equal(usage.workbuddy.credits.groups.length, 2);
+    assert.equal(usage.workbuddy.creditsError, undefined);
+    assert.equal(upstream.calls.credits.at(-1).url, 'https://www.workbuddy.cn/billing/meter/get-user-resource-summary');
+    assert.equal(upstream.calls.credits.at(-1).headers.Authorization, 'Bearer ' + auth.accessToken);
+
+    // 独立接口：只查询指定账号的剩余积分。
+    const creditsOnly = await (await f.call('/admin/workbuddy', { name: 'wb.workbuddy.json', credits: true })).json();
+    assert.equal(creditsOnly.ok, true);
+    assert.equal(creditsOnly.credits.remaining, 1939.66);
+    assert.equal(creditsOnly.credits.groups[0].kind, 'plan_base');
 
     // 用量按 WorkBuddy 会话 uid 归并（ck_ Key 每日轮换不影响），5 次请求各 15 Token。
     assert.ok(await waitFor(async () => {
@@ -329,6 +360,45 @@ test('selected WorkBuddy account proxies chat, Responses, models, usage and stat
     assert.equal(stats.files.find(file => file.name === 'wb.workbuddy.json')?.name, 'wb.workbuddy.json');
     const expectedAccount = usageAccount('other-name.workbuddy.json', { provider: 'workbuddy', tokens: { access_token: auth.accessToken } });
     assert.equal(stats.files.find(file => file.name === 'wb.workbuddy.json')?.id, expectedAccount.id);
+});
+
+test('WorkBuddy credits endpoint refreshes a rejected session token once and reports group totals', async t => {
+    const upstream = fakeUpstream({ credits: count => count === 1
+        ? Response.json({ code: 401, msg: 'invalid token' }, { status: 401 })
+        : Response.json({ code: 0, data: {
+            TotalCredits: '15.5', SubscriptionPackageName: '专业版', IsPaidUser: true,
+            CreditGroups: [
+                { Kind: 'plan_base', Name: '套餐基础积分', CycleTotalCapacity: '100', CycleRemainCapacity: '10.5', CycleUsedCapacity: '89.5' },
+                { Kind: 'benefit', Name: '平台奖励积分', CycleTotalCapacity: '10', CycleRemainCapacity: '5', CycleUsedCapacity: '5' }] } }) });
+    const auth = rawAuth();
+    const f = await fixture(t, { upstream, auth });
+    const original = auth.accessToken;
+    const response = await f.call('/admin/workbuddy', { name: 'wb.workbuddy.json', credits: true });
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+    assert.equal(payload.credits.remaining, 15.5);
+    assert.equal(payload.credits.total, 110);
+    assert.equal(payload.credits.used, 94.5);
+    assert.equal(payload.credits.plan, '专业版');
+    assert.equal(payload.credits.isPaidUser, true);
+    assert.equal(payload.credits.groups[1].name, '平台奖励积分');
+    assert.equal(payload.credits.packages.length, 0);
+    assert.equal(upstream.calls.credits.length, 2);
+    assert.equal(upstream.calls.credits[0].headers.Authorization, 'Bearer ' + original);
+    assert.equal(upstream.calls.credits[0].body, '{}');
+    assert.equal(upstream.calls.refresh.length, 1);
+    assert.equal(upstream.calls.mint.length, 2);
+    const saved = await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'));
+    assert.notEqual(saved.tokens.access_token, original);
+    assert.equal(upstream.calls.credits[1].headers.Authorization, 'Bearer ' + saved.tokens.access_token);
+
+    // 积分接口持续失败时，刷新状态仍返回到期信息并附带错误，不阻断账号卡片。
+    const broken = fakeUpstream({ credits: () => new Response('unavailable', { status: 503 }) });
+    const g = await fixture(t, { upstream: broken });
+    const usage = await (await g.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
+    assert.equal(usage.workbuddy.credits, null);
+    assert.match(usage.workbuddy.creditsError, /积分查询失败/);
+    assert.ok(usage.workbuddy.keyExpiresAt > now());
 });
 
 test('expiring WorkBuddy tokens refresh through Keycloak and expired ck_ keys are re-minted', async t => {

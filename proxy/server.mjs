@@ -29,7 +29,7 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
 
 import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
 import { isWorkBuddy, ensureWorkBuddyRecord, workBuddySettings, workBuddyUsage, workBuddyModelList,
-    workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
+    workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel, workBuddyTokens, fetchWorkBuddyCredits,
     normalizeWorkBuddyRecord, workBuddyFileName, isWorkBuddyDesktopInfo, workBuddyDesktopSummary,
     loadWorkBuddyAtRestKey, decryptWorkBuddyDesktopInfo, syncWorkBuddyDesktopAccount } from './workbuddy.mjs';
 import { proxyWorkBuddy, resolveWorkBuddyModel } from './workbuddy-proxy.mjs';
@@ -285,12 +285,36 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
         return enabled[(index + 1 + enabled.length) % enabled.length]?.name || null;
     }
 
+    // 查询 WorkBuddy 剩余积分；会话令牌被上游拒绝时强制刷新一次再重试（与对话请求的 401 处理一致）。
+    async function workBuddyCreditsFor(file, record) {
+        let current = record;
+        try {
+            const credits = await fetchWorkBuddyCredits(workBuddyTokens(current).access_token, fetchUpstream);
+            return { record: current, credits };
+        } catch (error) {
+            if (error.code !== 'workbuddy_login_required') throw error;
+            current = await credentials.get(file, { force: true, failedToken: workBuddyTokens(current).access_token });
+            const credits = await fetchWorkBuddyCredits(workBuddyTokens(current).access_token, fetchUpstream);
+            return { record: current, credits };
+        }
+    }
+
     async function usage(name) {
         const state = await readJSON(statePath);
         if (state.mode === 'auth_file') await syncActive(state.auth_directory, codexHome);
         const file = accountPath(state, name);
         let record = await credentials.get(file);
-        if (isWorkBuddy(record)) return workBuddyUsage(record);
+        if (isWorkBuddy(record)) {
+            let credits = null;
+            let creditsError = '';
+            try {
+                ({ record, credits } = await workBuddyCreditsFor(file, record));
+            } catch (error) {
+                // 积分查询失败不影响到期时间等基础状态展示，由卡片单独提示。
+                creditsError = error.message || 'WorkBuddy 积分查询失败。';
+            }
+            return workBuddyUsage(record, { credits, creditsError });
+        }
         if (isDeepSeek(record)) {
             return { data: null, subscription: null, fetchedAt: new Date().toISOString(), tokenExpiresAt: null };
         }
@@ -827,6 +851,17 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     }
                     const fileName = workBuddyFileName(name);
                     const file = accountPath(state, fileName);
+                    if (input.credits === true) {
+                        const stored = await readJSON(file).catch(error => {
+                            if (error.code !== 'ENOENT') throw error;
+                            return null;
+                        });
+                        if (!isWorkBuddy(stored)) throw new ProxyError('WorkBuddy 授权文件无效。', 'invalid_workbuddy_account', 404);
+                        const record = await credentials.get(file);
+                        const { credits } = await workBuddyCreditsFor(file, record);
+                        sendJSON(response, 200, { ok: true, credits });
+                        return;
+                    }
                     if (input.check === true) {
                         const record = await readJSON(file).catch(error => {
                             if (error.code !== 'ENOENT') throw error;

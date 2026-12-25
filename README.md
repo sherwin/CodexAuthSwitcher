@@ -48,10 +48,10 @@ WorkBuddy 账号使用手动提取的登录令牌文件，格式为 JSON，包�
 把文件命名为 `*.workbuddy.json` 直接放入授权目录，或在“本地代理 → 添加 WorkBuddy”中导入并选择模型。保存时会立即验证授权：必要时自动刷新会话令牌、铸造有效期 24 小时的 `ck_` API Key 并写回账号文件。
 
 - 会话令牌约 28 天过期，临近过期（24 小时内）时用 `refreshToken` 通过 WorkBuddy 的 OAuth 令牌端点刷新；刷新令牌约 30 天过期，失效后需要重新导入授权文件。
-- `ck_` API Key 剩余不足 6 小时即自动重铸，上游返回 401 时会用会话令牌立即重铸并重试一次当前请求；卡片上的「更新授权」可手动强制刷新会话令牌并重铸 Key。账号卡片展示会话令牌、刷新令牌和 API Key 的到期时间，以及本地 Token 用量统计。
+- `ck_` API Key 剩余不足 6 小时即自动重铸，上游返回 401 时会用会话令牌立即重铸并重试一次当前请求；卡片上的「更新授权」可手动强制刷新会话令牌并重铸 Key。账号卡片展示剩余积分、会话令牌、刷新令牌和 API Key 的到期时间，以及本地 Token 用量统计。
 - 模型来自 WorkBuddy 支持的模型清单；切换到其他模型时会尝试同步为 Codex 当前模型。请求中的 `model` 若不在清单中（例如 Codex 默认模型名），会回退到账号配置的模型。
 - 选中该账号后，`/v1/responses` 与 `/v1/chat/completions` 会自动转换为 WorkBuddy 的 Chat Completions 流式协议，并清洗 system 消息中的客户端指纹；`/v1/responses/compact` 不受支持。
-- 不提供官方的余额/额度查询接口，因此界面只展示到期时间与本地统计的 Token 用量。
+- 剩余积分来自 WorkBuddy 的 `POST /billing/meter/get-user-resource-summary`（使用会话令牌，非 `ck_` Key），返回总量、已用、剩余积分及积分组/资源包明细；会话令牌被拒绝时会自动刷新一次再重试。刷新状态（`/admin/usage`）会在 `workbuddy.credits` 中返回该数据，也可用 `POST /admin/workbuddy` 传入 `{"name":"账号文件名","credits":true}` 单独查询；Web 端对应 `POST /api/workbuddy/credits`。
 
 ### 内部重试机制
 
@@ -177,10 +177,10 @@ WorkBuddy accounts use a manually extracted login token file in JSON format cont
 Name the file `*.workbuddy.json` and place it in the auth directory, or import it through **Local proxy → Add WorkBuddy** and choose a model. Saving verifies the authorization immediately: the session token is refreshed when needed, a `ck_` API key valid for 24 hours is minted, and the normalized account file is written back.
 
 - The session token expires after about 28 days and is refreshed through WorkBuddy's OAuth token endpoint with `refreshToken` when it is within 24 hours of expiry. The refresh token expires after about 30 days; import the authorization file again after it expires.
-- A `ck_` API key is re-minted automatically when less than six hours remain; if upstream returns 401, it is re-minted from the session token and the current request is retried once. The **Update authorization** button forces a session token refresh and API key re-mint. The account card shows the expiry of the session token, refresh token, and API key, plus local token usage statistics.
+- A `ck_` API key is re-minted automatically when less than six hours remain; if upstream returns 401, it is re-minted from the session token and the current request is retried once. The **Update authorization** button forces a session token refresh and API key re-mint. The account card shows remaining credits, the expiry of the session token, refresh token, and API key, plus local token usage statistics.
 - Models come from the model list supported by WorkBuddy; switching accounts tries to sync the current Codex model. A request `model` that is not in the list (for example a Codex default model name) falls back to the account model.
 - With the account selected, `/v1/responses` and `/v1/chat/completions` are translated to WorkBuddy's streaming Chat Completions protocol and client fingerprints are removed from system messages. `/v1/responses/compact` is not supported.
-- WorkBuddy has no official balance/quota endpoint, so the UI shows expiry times and locally measured token usage.
+- Remaining credits come from WorkBuddy's `POST /billing/meter/get-user-resource-summary` (using the session token, not the `ck_` key), returning total, used, and remaining credits with group and package breakdowns; a rejected session token is refreshed once and retried. Refreshing status (`/admin/usage`) includes it as `workbuddy.credits`, or query it directly via `POST /admin/workbuddy` with `{"name":"account-file-name","credits":true}` (Web: `POST /api/workbuddy/credits`).
 
 ### Internal retry mechanism
 

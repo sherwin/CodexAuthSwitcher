@@ -1498,8 +1498,15 @@ function renderAccounts(target, direct) {
             actions.replaceChildren(refreshButton, renewButton, edit, check, select);
             const info = cached?.workbuddy || item.workbuddy || {};
             const profile = info.profile || {};
+            const creditInfo = info.credits || null;
+            const creditText = value => Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+            const creditRatio = creditInfo && creditInfo.total > 0 ? creditInfo.remaining / creditInfo.total : null;
             const workBuddyMetrics = element('div', 'metrics');
             workBuddyMetrics.append(
+                metric('剩余积分', creditInfo ? creditText(creditInfo.remaining) : '—',
+                    creditInfo ? `共 ${creditText(creditInfo.total)} · 已用 ${creditText(creditInfo.used)}`
+                        : (info.creditsError || '查询中…'),
+                    creditRatio === null ? '' : creditRatio <= 0.1 ? 'danger' : creditRatio <= 0.2 ? 'warning' : 'good'),
                 metric('会话令牌', info.accessTokenExpiresAt ? date(info.accessTokenExpiresAt, false) : '—',
                     info.accessTokenExpiresAt ? date(info.accessTokenExpiresAt) : '到期时间未知', expiryColor(info.accessTokenExpiresAt)),
                 metric('刷新令牌', info.refreshTokenExpiresAt ? date(info.refreshTokenExpiresAt, false) : '—',
