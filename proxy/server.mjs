@@ -30,7 +30,8 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
 import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
 import { isWorkBuddy, ensureWorkBuddyRecord, workBuddySettings, workBuddyUsage, workBuddyModelList,
     workBuddyAccountStatus, workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
-    normalizeWorkBuddyRecord, workBuddyFileName, isWorkBuddyDesktopInfo, workBuddyDesktopSummary } from './workbuddy.mjs';
+    normalizeWorkBuddyRecord, workBuddyFileName, isWorkBuddyDesktopInfo, workBuddyDesktopSummary,
+    loadWorkBuddyAtRestKey, decryptWorkBuddyDesktopInfo, syncWorkBuddyDesktopAccount } from './workbuddy.mjs';
 import { proxyWorkBuddy, resolveWorkBuddyModel } from './workbuddy-proxy.mjs';
 
 const codeBuddySuffix = '.codebuddy.json';
@@ -601,21 +602,41 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             if (url.pathname === '/admin/accounts' && request.method === 'GET') {
                 const accounts = [];
                 const workBuddyDesktop = [];
-                for (const entry of await fs.readdir(state.auth_directory, { withFileTypes: true })) {
-                    if (!entry.isFile()) continue;
-                    // 非 .json 文件只识别 WorkBuddy 桌面加密授权文件（如 workbuddy-desktop.info），帮助用户确认放错文件类型。
-                    if (!entry.name.endsWith('.json')) {
-                        if (!entry.name.endsWith('.info')) continue;
-                        const raw = await readJSON(path.join(state.auth_directory, entry.name)).catch(() => null);
-                        if (isWorkBuddyDesktopInfo(raw)) {
-                            workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(raw) });
-                        }
+                // 自动把 WorkBuddy 桌面端加密授权文件（如 workbuddy-desktop.info）解密同步为普通账号文件；
+                // 密钥来自环境变量 WORKBUDDY_ATREST_KEY，或数据目录 / 授权目录下的 workbuddy-atrest.key。
+                const atRestKey = await loadWorkBuddyAtRestKey([
+                    path.join(directory, 'workbuddy-atrest.key'),
+                    path.join(state.auth_directory, 'workbuddy-atrest.key'),
+                ]);
+                const entries = await fs.readdir(state.auth_directory, { withFileTypes: true });
+                for (const entry of entries) {
+                    if (!entry.isFile() || entry.name.endsWith('.json') || !entry.name.endsWith('.info')) continue;
+                    const raw = await readJSON(path.join(state.auth_directory, entry.name)).catch(() => null);
+                    if (!isWorkBuddyDesktopInfo(raw)) continue;
+                    const tokens = decryptWorkBuddyDesktopInfo(raw, atRestKey);
+                    if (tokens) {
+                        await syncWorkBuddyDesktopAccount(state.auth_directory, entry.name, tokens).catch(() => null);
                         continue;
                     }
-                    const record = await readJSON(accountPath(state, entry.name)).catch(() => ({}));
+                    workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(raw) });
+                }
+                const listed = await fs.readdir(state.auth_directory, { withFileTypes: true }).catch(() => entries);
+                for (const entry of listed) {
+                    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+                    let record = await readJSON(accountPath(state, entry.name)).catch(() => ({}));
                     if (isWorkBuddyDesktopInfo(record)) {
-                        workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(record) });
-                        continue;
+                        const tokens = decryptWorkBuddyDesktopInfo(record, atRestKey);
+                        if (!tokens) {
+                            workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(record) });
+                            continue;
+                        }
+                        try {
+                            await syncWorkBuddyDesktopAccount(state.auth_directory, entry.name, tokens);
+                            record = await readJSON(accountPath(state, entry.name)).catch(() => ({}));
+                        } catch {
+                            workBuddyDesktop.push({ name: entry.name, ...workBuddyDesktopSummary(record) });
+                            continue;
+                        }
                     }
                     const stat = await fs.stat(accountPath(state, entry.name));
                     let base;

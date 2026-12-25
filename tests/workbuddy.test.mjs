@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,8 @@ import { createGateway } from '../proxy/server.mjs';
 import { readJSON, writeJSON } from '../proxy/storage.mjs';
 import { refreshAll } from '../proxy/refresh-service.mjs';
 import { normalizeWorkBuddyModel, workBuddyModelList, workBuddyDefaultModel, workBuddyFileName, isWorkBuddy,
-    isWorkBuddyDesktopInfo, workBuddyDesktopSummary } from '../proxy/workbuddy.mjs';
+    isWorkBuddyDesktopInfo, workBuddyDesktopSummary, parseWorkBuddyAtRestKey, decryptWorkBuddyDesktopInfo,
+    loadWorkBuddyAtRestKey } from '../proxy/workbuddy.mjs';
 import { responsesToChat, sanitizeSystemText } from '../proxy/workbuddy-wire.mjs';
 import { usageAccount } from '../proxy/statistics.mjs';
 
@@ -18,6 +20,31 @@ const now = () => Math.floor(Date.now() / 1000);
 function rawAuth({ accessExp = now() + 86400 * 20, refreshExp = now() + 86400 * 29, sub = 'wb-user-1' } = {}) {
     return { accessToken: jwt({ sub, nickname: 'Tester', preferred_username: '13800000000', login_method: 'phone', exp: accessExp }),
         refreshToken: jwt({ typ: 'Offline', sub, exp: refreshExp }) };
+}
+
+// 构造 WorkBuddy 桌面端加密授权文件（与客户端相同的 AES-256-GCM + WB-AAD 格式）。
+function desktopAuthFile(key, tokens = rawAuth(), { keyId = '0123456789abcdef' } = {}) {
+    const lenPref = value => {
+        const bytes = Buffer.from(value, 'utf8');
+        const header = Buffer.alloc(4); header.writeUInt32BE(bytes.length, 0);
+        return Buffer.concat([header, bytes]);
+    };
+    const seal = plaintext => {
+        const suiteBytes = Buffer.alloc(4); suiteBytes.writeUInt32BE(1, 0);
+        const aad = Buffer.concat([Buffer.from('WB-AAD\0', 'ascii'), Buffer.from([1]), lenPref('WBEV1'), lenPref('sym-v1'),
+            suiteBytes, lenPref(keyId), Buffer.from([2]), Buffer.from([0, 0])]);
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+        cipher.setAAD(aad);
+        const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+        const envelope = Buffer.from(JSON.stringify({ suite: 1, keyId, nonce: nonce.toString('base64'),
+            authTag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64') }), 'utf8').toString('base64');
+        return { $wbEncrypted: 1, envelope };
+    };
+    const expires = now();
+    return { auth: { accessToken: seal(tokens.accessToken), refreshToken: seal(tokens.refreshToken),
+        domain: 'www.workbuddy.cn', expiresAt: (expires + 3600) * 1000, refreshExpiresAt: (expires + 7200) * 1000 },
+        account: { uid: 'wb-user-1', loginMethod: 'wechat' } };
 }
 
 function sseText(chunks) {
@@ -428,4 +455,63 @@ test('WorkBuddy selected account supports model mismatch failover and unsupporte
     const streaming = await f.call('/v1/responses', { model: 'hy4flash-free', input: 'hi', stream: 'yes' });
     assert.equal(streaming.status, 400);
     assert.equal((await streaming.json()).error.code, 'invalid_stream');
+});
+
+test('WorkBuddy desktop encrypted auth file decrypts with at-rest key and rejects wrong keys', () => {
+    const key = randomBytes(32);
+    const tokens = rawAuth();
+    const desktop = desktopAuthFile(key, tokens);
+    assert.equal(parseWorkBuddyAtRestKey(key.toString('base64')).equals(key), true);
+    assert.equal(parseWorkBuddyAtRestKey(key.toString('hex')).equals(key), true);
+    assert.equal(parseWorkBuddyAtRestKey(key).equals(key), true);
+    assert.equal(parseWorkBuddyAtRestKey('not-a-key'), null);
+    assert.deepEqual(decryptWorkBuddyDesktopInfo(desktop, key), { access_token: tokens.accessToken, refresh_token: tokens.refreshToken });
+    assert.equal(decryptWorkBuddyDesktopInfo(desktop, randomBytes(32)), null);
+    assert.equal(decryptWorkBuddyDesktopInfo(desktop, null), null);
+    assert.equal(decryptWorkBuddyDesktopInfo({ auth: { accessToken: 'a', refreshToken: 'b' } }, key), null);
+});
+
+test('auth directory auto-converts WorkBuddy desktop encrypted files into proxy accounts when key is available', async t => {
+    const key = randomBytes(32);
+    const tokens = rawAuth();
+    const f = await fixture(t, { auth: null, files: { 'workbuddy-desktop.info': desktopAuthFile(key, tokens) } });
+
+    // 未提供 at-rest 密钥时保留加密文件提示，不生成账号。
+    let result = await (await f.call('/admin/accounts')).json();
+    assert.equal(result.accounts.some(item => item.provider === 'workbuddy'), false);
+    assert.equal(result.workbuddy_desktop[0].name, 'workbuddy-desktop.info');
+
+    // 放入密钥文件后自动解密并同步为 workbuddy-desktop.workbuddy.json。
+    await fs.writeFile(path.join(f.directory, 'workbuddy-atrest.key'), key);
+    result = await (await f.call('/admin/accounts')).json();
+    assert.equal(result.workbuddy_desktop, undefined);
+    const account = result.accounts.find(item => item.name === 'workbuddy-desktop.workbuddy.json');
+    assert.equal(account.provider, 'workbuddy');
+    assert.equal(account.model, workBuddyDefaultModel);
+    const saved = await readJSON(path.join(f.authDirectory, 'workbuddy-desktop.workbuddy.json'));
+    assert.equal(saved.tokens.access_token, tokens.accessToken);
+    assert.equal(saved.tokens.refresh_token, tokens.refreshToken);
+
+    // 桌面端重新登录导致令牌轮换时，自动覆盖账号文件并保留已选模型。
+    const rotated = rawAuth({ sub: 'wb-user-2' });
+    await writeJSON(path.join(f.authDirectory, 'workbuddy-desktop.workbuddy.json'),
+        { ...saved, model: 'glm-5.3', workbuddy_key: { key: 'ck_old', expires_ts: now() + 3600 } });
+    await writeJSON(path.join(f.authDirectory, 'workbuddy-desktop.info'), desktopAuthFile(key, rotated));
+    result = await (await f.call('/admin/accounts')).json();
+    const updated = await readJSON(path.join(f.authDirectory, 'workbuddy-desktop.workbuddy.json'));
+    assert.equal(updated.tokens.access_token, rotated.accessToken);
+    assert.equal(updated.model, 'glm-5.3');
+    assert.equal(updated.workbuddy_key, undefined);
+    assert.equal(result.accounts.find(item => item.name === 'workbuddy-desktop.workbuddy.json').model, 'glm-5.3');
+
+    // 环境变量方式同样生效，密钥文件损坏时不会误写账号。
+    const envKey = randomBytes(32);
+    const envDir = await fs.mkdtemp(path.join(os.tmpdir(), 'workbuddy-key-'));
+    t.after(() => fs.rm(envDir, { recursive: true, force: true }));
+    const keyFile = path.join(envDir, 'key.bin');
+    await fs.writeFile(keyFile, envKey.toString('base64'));
+    assert.equal((await loadWorkBuddyAtRestKey([path.join(envDir, 'missing.key'), keyFile], '')).equals(envKey), true);
+    assert.equal(await loadWorkBuddyAtRestKey([path.join(envDir, 'missing.key')], ''), null);
+    await fs.writeFile(keyFile, 'broken');
+    assert.equal(await loadWorkBuddyAtRestKey([keyFile], ''), null);
 });

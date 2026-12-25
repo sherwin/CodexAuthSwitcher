@@ -6,6 +6,7 @@
 // accessToken 约 28 天、refreshToken 约 30 天；用 accessToken 调 /v2/api-keys 铸造 ck_ Key（免费账号 24h），
 // ck_ Key 过期前自动重铸；accessToken 临近过期时用 Keycloak refresh_token 刷新。
 import { promises as fs } from 'node:fs';
+import { createDecipheriv } from 'node:crypto';
 import path from 'node:path';
 import { ProxyError, readJSON, writeJSON } from './storage.mjs';
 import { workbuddyModels } from './workbuddy-models.mjs';
@@ -120,6 +121,91 @@ export function workBuddyDesktopSummary(raw) {
         domain: typeof auth.domain === 'string' ? auth.domain : '',
         accessTokenExpiresAt: toSeconds(auth.expiresAt),
         refreshTokenExpiresAt: toSeconds(auth.refreshExpiresAt) };
+}
+
+// WorkBuddy 桌面端字段加密：AES-256-GCM，AAD 绑定 "WB-AAD\0" + framing("WBEV1") + suite + keyId。
+function desktopAad(keyId, suite) {
+    const lenPref = value => {
+        const bytes = Buffer.from(value, 'utf8');
+        const header = Buffer.alloc(4);
+        header.writeUInt32BE(bytes.length, 0);
+        return Buffer.concat([header, bytes]);
+    };
+    const suiteBytes = Buffer.alloc(4);
+    suiteBytes.writeUInt32BE(suite, 0);
+    return Buffer.concat([Buffer.from('WB-AAD\0', 'ascii'), Buffer.from([1]), lenPref('WBEV1'), lenPref('sym-v1'),
+        suiteBytes, lenPref(keyId), Buffer.from([2]), Buffer.from([0, 0])]);
+}
+
+function decryptDesktopEnvelope(value, key) {
+    const encoded = typeof value === 'string' ? value : value?.envelope;
+    if (typeof encoded !== 'string' || !encoded) return null;
+    try {
+        const envelope = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+        if (!envelope || envelope.suite !== 1 || typeof envelope.keyId !== 'string') return null;
+        const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.nonce, 'base64'), { authTagLength: 16 });
+        decipher.setAAD(desktopAad(envelope.keyId, envelope.suite));
+        decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'));
+        return Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]).toString('utf8');
+    } catch { return null; }
+}
+
+// 解析 at-rest 密钥（32 字节）：支持 64 位十六进制、44 位 Base64 或原始 32 字节二进制。
+export function parseWorkBuddyAtRestKey(value) {
+    if (Buffer.isBuffer(value)) return value.length === 32 ? value : null;
+    if (typeof value !== 'string') return null;
+    const text = value.trim();
+    if (!text) return null;
+    if (/^[0-9a-f]{64}$/i.test(text)) return Buffer.from(text, 'hex');
+    const decoded = Buffer.from(text, 'base64');
+    return decoded.length === 32 ? decoded : null;
+}
+
+// 依次从环境变量与候选文件加载 at-rest 密钥；文件不存在或格式不对时返回 null。
+export async function loadWorkBuddyAtRestKey(candidates = [], envValue = process.env.WORKBUDDY_ATREST_KEY) {
+    const fromEnv = parseWorkBuddyAtRestKey(envValue);
+    if (fromEnv) return fromEnv;
+    for (const candidate of candidates) {
+        if (!candidate) continue;
+        try {
+            const content = await fs.readFile(candidate);
+            const key = content.length === 32 ? content : parseWorkBuddyAtRestKey(content.toString('utf8'));
+            if (key) return key;
+        } catch { /* 候选密钥文件不存在或不可读时继续尝试下一个。 */ }
+    }
+    return null;
+}
+
+// 解密 WorkBuddy 桌面端授权文件中的 accessToken / refreshToken；密钥不匹配或数据损坏时返回 null。
+export function decryptWorkBuddyDesktopInfo(raw, key) {
+    if (!key || !isWorkBuddyDesktopInfo(raw)) return null;
+    const accessToken = decryptDesktopEnvelope(raw.auth.accessToken, key);
+    const refreshToken = decryptDesktopEnvelope(raw.auth.refreshToken, key);
+    if (!accessToken || !refreshToken) return null;
+    return { access_token: accessToken, refresh_token: refreshToken };
+}
+
+// 桌面端加密文件同步出的账号文件名：xxx.info -> xxx.workbuddy.json；已是 .json 的副本原地规范化。
+export function workBuddyDesktopAccountName(sourceName) {
+    const base = String(sourceName || '').replace(/\.(info|json)$/i, '').trim() || 'workbuddy';
+    return sourceName.endsWith('.json') ? sourceName : `${base}${workbuddySuffix}`;
+}
+
+// 把桌面端解密得到的令牌同步为可代理账号文件：令牌未变化时不写盘；令牌轮换时保留模型并丢弃旧 ck_ Key。
+export async function syncWorkBuddyDesktopAccount(authDirectory, sourceName, tokens) {
+    const targetName = workBuddyDesktopAccountName(sourceName);
+    const targetPath = path.join(authDirectory, targetName);
+    const existing = await readJSON(targetPath).catch(() => null);
+    const same = existing && isWorkBuddy(existing) &&
+        existing.tokens?.access_token === tokens.access_token && existing.tokens?.refresh_token === tokens.refresh_token;
+    if (same) return targetName;
+    const base = existing && isWorkBuddy(existing) ? { ...existing } : {};
+    const sameAccess = existing && isWorkBuddy(existing) && existing.tokens?.access_token === tokens.access_token;
+    if (!sameAccess) delete base.workbuddy_key;
+    const next = normalizeWorkBuddyRecord({ ...base, provider: 'workbuddy', tokens, model: normalizeWorkBuddyModel(base.model) });
+    next.updated_at = new Date().toISOString();
+    await writeJSON(targetPath, next);
+    return targetName;
 }
 
 export function workBuddySettings(record) {
