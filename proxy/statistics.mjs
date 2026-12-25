@@ -2,7 +2,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { locked, readJSON, writeJSON } from './storage.mjs';
-import { identity } from './credentials.mjs';
+import { identity, claims } from './credentials.mjs';
 
 const hourCount = 24;
 const dayMilliseconds = 86400000;
@@ -17,8 +17,12 @@ export function beijingTime(now = Date.now()) {
 }
 export function usageAccount(name, record) {
     const ids = identity(record);
-    const key = record.OPENAI_API_KEY || record.DEEPSEEK_API_KEY || record.api_key;
-    const source = key ? 'api:' + key : ids.every(Boolean) ? JSON.stringify(ids) : 'file:' + name;
+    const key = record?.OPENAI_API_KEY || record?.DEEPSEEK_API_KEY || record?.api_key;
+    // WorkBuddy 账号按会话令牌中的 uid 归并，ck_ Key 会每日轮换，不能用 Key 作为统计身份。
+    const workBuddyUid = record?.provider === 'workbuddy' || (!record?.provider && typeof record?.accessToken === 'string')
+        ? claims(record?.tokens?.access_token || record?.accessToken || '').sub || '' : '';
+    const source = key ? 'api:' + key : workBuddyUid ? 'workbuddy:' + workBuddyUid
+        : ids.every(Boolean) ? JSON.stringify(ids) : 'file:' + name;
     return { id: createHash('sha256').update(source).digest('hex'), name };
 }
 export function normalizedUsage(usage) {

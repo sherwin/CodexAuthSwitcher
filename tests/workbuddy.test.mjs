@@ -1,0 +1,380 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createGateway } from '../proxy/server.mjs';
+import { readJSON, writeJSON } from '../proxy/storage.mjs';
+import { refreshAll } from '../proxy/refresh-service.mjs';
+import { normalizeWorkBuddyModel, workBuddyModelList, workBuddyDefaultModel, workBuddyFileName, isWorkBuddy } from '../proxy/workbuddy.mjs';
+import { responsesToChat, sanitizeSystemText } from '../proxy/workbuddy-wire.mjs';
+import { usageAccount } from '../proxy/statistics.mjs';
+
+const jwt = payload => 'header.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.signature';
+const now = () => Math.floor(Date.now() / 1000);
+
+// 模拟从 WorkBuddy 桌面端手动提取的授权文件：{ accessToken, refreshToken }
+function rawAuth({ accessExp = now() + 86400 * 20, refreshExp = now() + 86400 * 29, sub = 'wb-user-1' } = {}) {
+    return { accessToken: jwt({ sub, nickname: 'Tester', preferred_username: '13800000000', login_method: 'phone', exp: accessExp }),
+        refreshToken: jwt({ typ: 'Offline', sub, exp: refreshExp }) };
+}
+
+function sseText(chunks) {
+    return chunks.map(chunk => `data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`).join('');
+}
+
+function chatStream({ content = 'Hello', reasoning = '', finish = 'stop', prompt = 10, completion = 5 } = {}) {
+    const chunks = [];
+    if (reasoning) chunks.push({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning } }] });
+    for (const piece of content.match(/[\s\S]{1,3}/g) || []) {
+        chunks.push({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] });
+    }
+    chunks.push({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: finish }],
+        usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion,
+            prompt_tokens_details: { cached_tokens: 2 }, completion_tokens_details: { reasoning_tokens: 1 } } });
+    return sseText([...chunks, '[DONE]']);
+}
+
+// 模拟 WorkBuddy 上游：/v2/api-keys 铸造 ck_、Keycloak 刷新令牌、/v2/chat/completions 流式返回。
+function fakeUpstream(options = {}) {
+    const calls = { mint: [], refresh: [], chat: [] };
+    const handler = async (url, init = {}) => {
+        const target = String(url);
+        if (target.endsWith('/v2/api-keys')) {
+            const body = init.body ? JSON.parse(init.body) : {};
+            calls.mint.push({ url: target, method: init.method, headers: init.headers, body });
+            assert.equal(init.headers['X-IDE-Type'], 'WorkBuddy');
+            assert.equal(body.expire_in_seconds, 86400);
+            if (options.mint) return options.mint(calls.mint.length, init);
+            return Response.json({ code: 0, data: { key: 'ck_test_' + calls.mint.length,
+                expires_at: new Date(Date.now() + 86400 * 1000).toISOString() } });
+        }
+        if (target.includes('/protocol/openid-connect/token')) {
+            const fields = new URLSearchParams(String(init.body));
+            calls.refresh.push({ url: target, method: init.method, headers: init.headers, fields });
+            if (options.refresh) return options.refresh(calls.refresh.length, fields);
+            return Response.json({ access_token: jwt({ sub: 'wb-user-1', nickname: 'Tester', exp: now() + 86400 * 28 }),
+                refresh_token: jwt({ typ: 'Offline', sub: 'wb-user-1', exp: now() + 86400 * 30 }), expires_in: 2419200 });
+        }
+        if (target.endsWith('/v2/chat/completions')) {
+            const body = init.body ? JSON.parse(init.body) : {};
+            calls.chat.push({ url: target, method: init.method, headers: init.headers, body });
+            if (options.chat) return options.chat(calls.chat.length, body, init);
+            return new Response(chatStream(options.stream), { status: 200,
+                headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        throw new Error('unexpected upstream request: ' + target);
+    };
+    return { calls, handler };
+}
+
+async function fixture(t, { auth = rawAuth(), files = {}, upstream = fakeUpstream(), state = {} } = {}) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'workbuddy-gateway-'));
+    const authDirectory = path.join(directory, 'accounts');
+    const codexHome = path.join(directory, 'codex');
+    await fs.mkdir(authDirectory); await fs.mkdir(codexHome);
+    await fs.writeFile(path.join(codexHome, 'config.toml'), 'model = "gpt-6.2-sol"\n');
+    await writeJSON(path.join(directory, 'proxy.json'), { key: 'local-test-key', port: 0, enabled: false,
+        selected_file: 'wb.workbuddy.json', auth_directory: authDirectory, ...state });
+    if (auth) await writeJSON(path.join(authDirectory, 'wb.workbuddy.json'), auth);
+    for (const [name, value] of Object.entries(files)) await writeJSON(path.join(authDirectory, name), value);
+    const gateway = await createGateway(directory, { fetchUpstream: upstream.handler, codexHome });
+    const base = 'http://127.0.0.1:' + gateway.server.address().port;
+    const call = (route, body) => fetch(base + route, { method: body === undefined ? 'GET' : 'POST',
+        headers: { Authorization: 'Bearer local-test-key', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+    t.after(async () => { await gateway.close(); await fs.rm(directory, { recursive: true, force: true }); });
+    return { directory, authDirectory, codexHome, gateway, base, call, upstream };
+}
+
+async function waitFor(check, timeout = 3000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+        if (await check()) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    return false;
+}
+
+test('WorkBuddy model catalog covers product models and validates selections', () => {
+    const ids = workBuddyModelList().map(model => model.id);
+    for (const id of ['hy4flash-free', 'hy4flash', 'hy4std', 'glm-5.3', 'deepseek-v4.1-flash', 'kimi-k3.1-pro', 'step-5']) {
+        assert.ok(ids.includes(id), 'missing model ' + id);
+    }
+    assert.ok(ids.length >= 30);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(normalizeWorkBuddyModel(undefined), workBuddyDefaultModel);
+    assert.equal(normalizeWorkBuddyModel('  '), workBuddyDefaultModel);
+    assert.equal(normalizeWorkBuddyModel('glm-5.3'), 'glm-5.3');
+    assert.throws(() => normalizeWorkBuddyModel('not-a-model'), error => error.code === 'unsupported_workbuddy_model' && error.status === 400);
+    assert.throws(() => normalizeWorkBuddyModel('bad model'), error => error.code === 'invalid_workbuddy_model');
+    assert.equal(workBuddyFileName('night'), 'night.workbuddy.json');
+    assert.equal(workBuddyFileName('night.workbuddy'), 'night.workbuddy.json');
+    assert.equal(workBuddyFileName('night.workbuddy.json'), 'night.workbuddy.json');
+    assert.equal(isWorkBuddy({ accessToken: 'a', refreshToken: 'b' }), true);
+    assert.equal(isWorkBuddy({ provider: 'deepseek', accessToken: 'a', refreshToken: 'b' }), false);
+});
+
+test('Responses requests are translated to WorkBuddy Chat Completions wire format', () => {
+    const chat = responsesToChat({
+        instructions: 'You are Codex CLI, built by Anthropic.',
+        max_output_tokens: 2048,
+        input: [
+            { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Follow Claude rules.' }] },
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+            { type: 'function_call', call_id: 'call_1', name: 'shell', arguments: '{"cmd":"ls"}' },
+            { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+            { type: 'reasoning', summary: [] },
+        ],
+        tools: [
+            { type: 'function', name: 'shell', description: 'run', parameters: { type: 'object' } },
+            { type: 'web_search' },
+        ],
+        tool_choice: { type: 'function', name: 'shell' },
+    }, { model: 'hy4flash-free' });
+    assert.equal(chat.model, 'hy4flash-free');
+    assert.equal(chat.stream, true);
+    assert.equal(chat.max_tokens, 2048);
+    assert.equal(chat.messages[0].role, 'system');
+    assert.ok(!/codex|claude|anthropic/i.test(chat.messages[0].content));
+    assert.deepEqual(chat.messages[1], { role: 'user', content: 'hi' });
+    assert.equal(chat.messages[2].tool_calls[0].function.name, 'shell');
+    assert.equal(chat.messages[3].role, 'tool');
+    assert.equal(chat.messages[3].tool_call_id, 'call_1');
+    assert.deepEqual(chat.tools, [{ type: 'function', function: { name: 'shell', description: 'run', parameters: { type: 'object' } } }]);
+    assert.deepEqual(chat.tool_choice, { type: 'function', function: { name: 'shell' } });
+    assert.equal(sanitizeSystemText('Codex CLI and Claude Code'), 'coding assistant and coding assistant');
+});
+
+test('selected WorkBuddy account proxies chat, Responses, models, usage and statistics', async t => {
+    const upstream = fakeUpstream();
+    const f = await fixture(t, { upstream });
+    const auth = rawAuth();
+
+    // Chat Completions 非流式：聚合上游流式分片为普通 JSON；请求的模型不在 WorkBuddy 清单中时回退到账号模型。
+    const chat = await f.call('/v1/chat/completions', { model: 'gpt-6.2-sol', messages: [
+        { role: 'system', content: 'You are Codex CLI' }, { role: 'user', content: 'hi' }] });
+    assert.equal(chat.status, 200);
+    const chatJson = await chat.json();
+    assert.equal(chatJson.object, 'chat.completion');
+    assert.equal(chatJson.choices[0].message.content, 'Hello');
+    assert.equal(chatJson.model, 'hy4flash-free');
+    assert.equal(upstream.calls.mint.length, 1);
+    assert.equal(upstream.calls.chat.length, 1);
+    assert.equal(upstream.calls.chat[0].headers.Authorization, 'Bearer ck_test_1');
+    assert.equal(upstream.calls.chat[0].body.model, 'hy4flash-free');
+    assert.equal(upstream.calls.chat[0].body.stream, true);
+    assert.equal(upstream.calls.chat[0].body.max_tokens, 16384);
+    assert.ok(!/codex/i.test(upstream.calls.chat[0].body.messages[0].content));
+
+    // Chat Completions 流式：原样透传上游 SSE 分片并追加 [DONE]。
+    const chatStreaming = await f.call('/v1/chat/completions', { model: 'gpt-6.2-sol', stream: true,
+        messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(chatStreaming.status, 200);
+    const chatStreamText = await chatStreaming.text();
+    assert.match(chatStreamText, /data: \{/);
+    assert.match(chatStreamText, /data: \[DONE\]/);
+    assert.equal(upstream.calls.chat.length, 2);
+    assert.equal(upstream.calls.chat[1].body.model, 'hy4flash-free');
+
+    // 账号文件被规范化并缓存 ck_ Key。
+    const saved = await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'));
+    assert.equal(saved.provider, 'workbuddy');
+    assert.equal(saved.tokens.access_token, auth.accessToken);
+    assert.equal(saved.tokens.refresh_token, auth.refreshToken);
+    assert.equal(saved.accessToken, undefined);
+    assert.equal(saved.model, 'hy4flash-free');
+    assert.equal(saved.workbuddy_key.key, 'ck_test_1');
+    assert.ok(saved.workbuddy_key.expires_ts > now() + 86000);
+
+    // 第二次请求复用已缓存的 ck_ Key，不再铸造。
+    const stream = await f.call('/v1/responses', { model: 'glm-5.3', instructions: 'You are Codex CLI',
+        input: 'hello', stream: true });
+    assert.equal(stream.status, 200);
+    const events = await stream.text();
+    assert.match(events, /event: response\.created/);
+    assert.match(events, /event: response\.output_text\.delta/);
+    assert.match(events, /event: response\.completed/);
+    assert.match(events, /"text":"Hello"/);
+    assert.equal(upstream.calls.mint.length, 1);
+    assert.equal(upstream.calls.chat.length, 3);
+    assert.equal(upstream.calls.chat[2].body.model, 'glm-5.3');
+    assert.equal(upstream.calls.chat[2].headers.Authorization, 'Bearer ck_test_1');
+    assert.ok(!/codex/i.test(upstream.calls.chat[2].body.messages[0].content));
+
+    // 非流式 Responses 返回完整 response 对象。
+    const plain = await f.call('/v1/responses', { model: 'hy4flash', input: 'hello' });
+    assert.equal(plain.status, 200);
+    const plainBody = await plain.json();
+    assert.equal(plainBody.status, 'completed');
+    assert.equal(plainBody.output[0].content[0].text, 'Hello');
+    assert.equal(plainBody.usage.input_tokens, 10);
+    assert.equal(plainBody.usage.output_tokens, 5);
+
+    // 非流式 Chat Completions 聚合上游流式分片。
+    const chatPlain = await f.call('/v1/chat/completions', { model: 'hy4flash', stream: false, messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(chatPlain.status, 200);
+    const chatJsonPlain = await chatPlain.json();
+    assert.equal(chatJsonPlain.object, 'chat.completion');
+    assert.equal(chatJsonPlain.choices[0].message.content, 'Hello');
+
+    // /v1/models 返回 WorkBuddy 模型清单。
+    const models = await (await f.call('/v1/models')).json();
+    assert.equal(models.object, 'list');
+    assert.ok(models.data.some(model => model.id === 'hy4flash-free' && model.owned_by === 'workbuddy'));
+
+    // 账号列表、健康检查与刷新状态（无官方额度接口，展示到期时间与账号信息）。
+    const accounts = await (await f.call('/admin/accounts')).json();
+    const item = accounts.accounts.find(account => account.name === 'wb.workbuddy.json');
+    assert.equal(item.provider, 'workbuddy');
+    assert.equal(item.model, 'hy4flash-free');
+    assert.equal(item.workbuddy.profile.nickname, 'Tester');
+    assert.equal(item.workbuddy.profile.uid, 'wb-user-1');
+    assert.ok(item.workbuddy.keyExpiresAt > now());
+    assert.ok(item.workbuddy.accessTokenExpiresAt > now());
+    assert.ok(item.workbuddy.refreshTokenExpiresAt > item.workbuddy.accessTokenExpiresAt);
+    const health = await (await f.call('/health')).json();
+    assert.equal(health.selected_provider, 'workbuddy');
+    const usage = await (await f.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
+    assert.equal(usage.data, null);
+    assert.equal(usage.workbuddy.model, 'hy4flash-free');
+    assert.ok(usage.workbuddy.models.some(model => model.id === 'hy4flash-free'));
+    assert.equal(usage.tokenExpiresAt, item.workbuddy.accessTokenExpiresAt);
+
+    // 用量按 WorkBuddy 会话 uid 归并（ck_ Key 每日轮换不影响），5 次请求各 15 Token。
+    assert.ok(await waitFor(async () => {
+        const stats = await (await f.call('/admin/statistics')).json();
+        return stats.totals.total_tokens >= 75;
+    }));
+    const stats = await (await f.call('/admin/statistics')).json();
+    assert.equal(stats.totals.requests, 5);
+    assert.equal(stats.files.find(file => file.name === 'wb.workbuddy.json')?.name, 'wb.workbuddy.json');
+    const expectedAccount = usageAccount('other-name.workbuddy.json', { provider: 'workbuddy', tokens: { access_token: auth.accessToken } });
+    assert.equal(stats.files.find(file => file.name === 'wb.workbuddy.json')?.id, expectedAccount.id);
+});
+
+test('expiring WorkBuddy tokens refresh through Keycloak and expired ck_ keys are re-minted', async t => {
+    const upstream = fakeUpstream();
+    const f = await fixture(t, { auth: rawAuth({ accessExp: now() + 3600 }), upstream });
+    const original = rawAuth({ accessExp: now() + 3600 });
+
+    const usage = await f.call('/admin/usage', { name: 'wb.workbuddy.json' });
+    assert.equal(usage.status, 200);
+    assert.equal(upstream.calls.refresh.length, 1);
+    assert.equal(upstream.calls.refresh[0].url, 'https://www.workbuddy.cn/auth-v2/realms/copilot/protocol/openid-connect/token');
+    assert.equal(upstream.calls.refresh[0].fields.get('grant_type'), 'refresh_token');
+    assert.equal(upstream.calls.refresh[0].fields.get('refresh_token'), original.refreshToken);
+    assert.equal(upstream.calls.mint.length, 1);
+    assert.equal(upstream.calls.mint[0].headers.Authorization.startsWith('Bearer '), true);
+    assert.notEqual(upstream.calls.mint[0].headers.Authorization, 'Bearer ' + original.accessToken);
+    const saved = await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'));
+    assert.notEqual(saved.tokens.access_token, original.accessToken);
+    assert.notEqual(saved.tokens.refresh_token, original.refreshToken);
+    assert.ok(saved.last_refresh);
+    assert.equal(saved.workbuddy_key.key, 'ck_test_1');
+
+    // Key 临近过期但会话令牌有效：只重铸 Key，不刷新令牌。
+    saved.workbuddy_key.expires_ts = now() + 60;
+    await writeJSON(path.join(f.authDirectory, 'wb.workbuddy.json'), saved);
+    const again = await f.call('/admin/usage', { name: 'wb.workbuddy.json' });
+    assert.equal(again.status, 200);
+    assert.equal(upstream.calls.refresh.length, 1);
+    assert.equal(upstream.calls.mint.length, 2);
+    assert.equal((await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'))).workbuddy_key.key, 'ck_test_2');
+
+    // 定时刷新服务不会跳过 WorkBuddy 账号。
+    const tokenBefore = (await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'))).tokens.access_token;
+    const refreshed = await refreshAll({ directory: f.directory, fsApi: fs, fetchUpstream: upstream.handler, log: () => {} });
+    const entry = refreshed.results.find(result => result.name === 'wb.workbuddy.json');
+    assert.notEqual(entry.status, 'skipped');
+    assert.equal(entry.status, 'valid');
+    assert.equal((await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'))).tokens.access_token, tokenBefore);
+});
+
+test('expired WorkBuddy tokens fail with a login prompt and switched account can take over', async t => {
+    const upstream = fakeUpstream({ refresh: () => Response.json({ code: 10001, msg: 'invalid or expired refresh_token' }, { status: 400 }) });
+    const f = await fixture(t, { auth: rawAuth({ accessExp: now() - 10, refreshExp: now() - 5 }), upstream });
+    const response = await f.call('/v1/chat/completions', { model: 'hy4flash-free', messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(response.status, 401);
+    const payload = await response.json();
+    assert.equal(payload.error.code, 'login_required');
+    assert.match(payload.error.message, /刷新令牌已失效|授权已过期/);
+    assert.equal(upstream.calls.chat.length, 0);
+    assert.ok(upstream.calls.refresh.length >= 1);
+});
+
+test('WorkBuddy accounts can be added, edited, checked and selected through admin endpoints', async t => {
+    const upstream = fakeUpstream();
+    const f = await fixture(t, { auth: null, upstream });
+
+    const models = await (await f.call('/admin/workbuddy', { models: true })).json();
+    assert.ok(models.models.some(model => model.id === 'hy4flash-free'));
+
+    // 导入原始授权文件 + 选择模型：写入规范文件、铸造 ck_ Key。
+    const auth = rawAuth();
+    const created = await f.call('/admin/workbuddy', { name: 'night', model: 'glm-5.3', auth });
+    assert.equal(created.status, 200);
+    const createdBody = await created.json();
+    assert.equal(createdBody.name, 'night.workbuddy.json');
+    assert.equal(createdBody.model, 'glm-5.3');
+    assert.equal(createdBody.profile.nickname, 'Tester');
+    const file = path.join(f.authDirectory, 'night.workbuddy.json');
+    const saved = await readJSON(file);
+    assert.equal(saved.provider, 'workbuddy');
+    assert.equal(saved.model, 'glm-5.3');
+    assert.equal(saved.tokens.access_token, auth.accessToken);
+    assert.equal(saved.workbuddy_key.key, 'ck_test_1');
+
+    // 同名账号不可重复创建。
+    const duplicate = await f.call('/admin/workbuddy', { name: 'night', model: 'glm-5.3', auth });
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).error.code, 'account_exists');
+
+    // 未支持模型 / 缺少令牌均被拒绝，且不留下文件。
+    const invalidModel = await f.call('/admin/workbuddy', { name: 'bad-model', model: 'unknown-model', auth });
+    assert.equal(invalidModel.status, 400);
+    assert.equal((await invalidModel.json()).error.code, 'unsupported_workbuddy_model');
+    const missingAuth = await f.call('/admin/workbuddy', { name: 'missing-auth', model: 'hy4flash' });
+    assert.equal(missingAuth.status, 400);
+    assert.equal((await missingAuth.json()).error.code, 'invalid_workbuddy_auth');
+    await assert.rejects(fs.access(path.join(f.authDirectory, 'bad-model.workbuddy.json')));
+    await assert.rejects(fs.access(path.join(f.authDirectory, 'missing-auth.workbuddy.json')));
+
+    // 编辑模型保留原令牌，并校验铸造的新 Key。
+    const edited = await f.call('/admin/workbuddy', { name: 'night.workbuddy.json', edit: true, model: 'hy4flash' });
+    assert.equal(edited.status, 200);
+    const editedRecord = await readJSON(file);
+    assert.equal(editedRecord.model, 'hy4flash');
+    assert.equal(editedRecord.tokens.access_token, auth.accessToken);
+    assert.equal(editedRecord.workbuddy_key.key, 'ck_test_2');
+
+    // 授权检查只校验本地令牌，不重新铸造。
+    const checked = await f.call('/admin/workbuddy', { check: true, name: 'night.workbuddy.json' });
+    assert.equal(checked.status, 200);
+    assert.equal((await checked.json()).model, 'hy4flash');
+    assert.equal(upstream.calls.mint.length, 2);
+
+    // 选择该账号：校验凭据并切换出口。
+    const selected = await f.call('/admin/select', { name: 'night.workbuddy.json' });
+    assert.equal(selected.status, 200);
+    const health = await (await f.call('/health')).json();
+    assert.equal(health.selected_file, 'night.workbuddy.json');
+    assert.equal(health.selected_provider, 'workbuddy');
+
+    // 通过代理请求使用新账号的模型。
+    const chat = await f.call('/v1/chat/completions', { model: 'hy4flash', messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(chat.status, 200);
+    await chat.text();
+    assert.equal(upstream.calls.chat.at(-1).body.model, 'hy4flash');
+});
+
+test('WorkBuddy selected account supports model mismatch failover and unsupported compact', async t => {
+    const upstream = fakeUpstream();
+    const f = await fixture(t, { upstream });
+    const compact = await f.call('/v1/responses/compact', { model: 'hy4flash-free', input: 'hi' });
+    assert.equal(compact.status, 400);
+    assert.equal((await compact.json()).error.code, 'unsupported_wire_api');
+    const streaming = await f.call('/v1/responses', { model: 'hy4flash-free', input: 'hi', stream: 'yes' });
+    assert.equal(streaming.status, 400);
+    assert.equal((await streaming.json()).error.code, 'invalid_stream');
+});

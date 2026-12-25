@@ -46,7 +46,7 @@
     <span id="curl-copy-status" class="muted" role="status"></span>
   </details>
   </div>
-  <div class="list-heading"><h2>代理出口账号</h2><div class="actions"><button id="add-codebuddy">添加 CodeBuddy CLI</button><button id="add-deepseek">添加自定义 API 账号</button><button id="directory" class="text-button">选择授权目录</button></div></div>
+  <div class="list-heading"><h2>代理出口账号</h2><div class="actions"><button id="add-workbuddy">添加 WorkBuddy</button><button id="add-codebuddy">添加 CodeBuddy CLI</button><button id="add-deepseek">添加自定义 API 账号</button><button id="directory" class="text-button">选择授权目录</button></div></div>
   <p class="muted">切换只影响代理的新请求，不修改 Codex 直连授权；进行中的请求继续使用原账号。</p>
   <p id="directory-path" class="muted path"></p>
   <main id="accounts"><p class="muted">读取账号…</p></main>
@@ -65,6 +65,18 @@
         <button id="test-codebuddy" type="button">测试连接</button>
         <button class="primary" type="submit">测试并保存</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="workbuddy-dialog" class="account-dialog" aria-labelledby="workbuddy-title">
+    <form id="workbuddy-form">
+      <h2 id="workbuddy-title">添加 WorkBuddy 账号</h2>
+      <label>导入 WorkBuddy 授权 JSON<input id="workbuddy-import" type="file" accept=".json,application/json"></label>
+      <p class="muted">导入手动提取的 WorkBuddy 登录令牌 JSON（包含 accessToken 与 refreshToken）。也可以把该文件命名为 *.workbuddy.json 直接放入授权目录。令牌只保存在当前授权目录。</p>
+      <label>账号名称<input id="workbuddy-name" type="text" required maxlength="100" autocomplete="off" spellcheck="false" placeholder="例如：WorkBuddy 主账号"></label>
+      <label>模型<select id="workbuddy-model" required></select></label>
+      <p class="muted">模型清单来自 WorkBuddy 支持的模型；选中该账号时请求会自动代理到 WorkBuddy，并同步为 Codex 当前模型。</p>
+      <p id="workbuddy-status" class="card-status" role="status"></p>
+      <div class="actions"><button id="cancel-workbuddy" type="button">取消</button><button id="save-workbuddy" class="primary" type="submit">保存并验证</button></div>
     </form>
   </dialog>
   <dialog id="deepseek-dialog" class="account-dialog" aria-labelledby="deepseek-title">

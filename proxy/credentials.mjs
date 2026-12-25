@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ProxyError, locked, readJSON, writeJSON } from './storage.mjs';
+import { isWorkBuddy, ensureWorkBuddyRecord } from './workbuddy.mjs';
 
 export const legacyClient = 'app_EMoamEEZ73f0CkXaXp7hrann';
 export const tokenRefreshWindowSeconds = 86400;
@@ -82,6 +83,7 @@ export class Credentials {
         const hash = createHash('sha256').update(session).digest('hex');
         return locked(path.join(this.directory, 'locks', hash + '.mutex'), async () => {
             let record = await readJSON(file);
+            if (isWorkBuddy(record)) return ensureWorkBuddyRecord(file, record, this.fetch, { force, failedToken });
             if (isDeepSeek(record)) { deepSeekSettings(record); return record; }
             if (record.OPENAI_API_KEY) return record;
             let tokens = record.tokens || {};

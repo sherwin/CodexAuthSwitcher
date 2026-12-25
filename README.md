@@ -2,7 +2,7 @@
 
 ## 中文
 
-Codex Auth Switcher 是一个跨平台 Electron 应用，同时提供本地 OpenAI 兼容代理。它可以管理 ChatGPT 授权文件、DeepSeek/API Key 账号，并让 Codex、curl 或局域网客户端使用选定的代理出口。
+Codex Auth Switcher 是一个跨平台 Electron 应用，同时提供本地 OpenAI 兼容代理。它可以管理 ChatGPT 授权文件、WorkBuddy 授权文件、DeepSeek/API Key 账号，并让 Codex、curl 或局域网客户端使用选定的代理出口。
 
 支持 macOS、Windows、Linux。界面默认英文，可切换简体中文。
 
@@ -36,6 +36,22 @@ POST /v1/responses
 POST /v1/chat/completions
 GET  /v1/models
 ```
+
+### WorkBuddy 账号
+
+WorkBuddy 账号使用手动提取的登录令牌文件，格式为 JSON，包含 `accessToken` 与 `refreshToken`：
+
+```json
+{ "accessToken": "...", "refreshToken": "..." }
+```
+
+把文件命名为 `*.workbuddy.json` 直接放入授权目录，或在“本地代理 → 添加 WorkBuddy”中导入并选择模型。保存时会立即验证授权：必要时自动刷新会话令牌、铸造有效期 24 小时的 `ck_` API Key 并写回账号文件。
+
+- 会话令牌约 28 天过期，临近过期（24 小时内）时用 `refreshToken` 通过 WorkBuddy 的 OAuth 令牌端点刷新；刷新令牌约 30 天过期，失效后需要重新导入授权文件。
+- `ck_` API Key 临近过期时自动重铸，无需手动维护；账号卡片展示会话令牌、刷新令牌和 API Key 的到期时间，以及本地 Token 用量统计。
+- 模型来自 WorkBuddy 支持的模型清单；切换到其他模型时会尝试同步为 Codex 当前模型。请求中的 `model` 若不在清单中（例如 Codex 默认模型名），会回退到账号配置的模型。
+- 选中该账号后，`/v1/responses` 与 `/v1/chat/completions` 会自动转换为 WorkBuddy 的 Chat Completions 流式协议，并清洗 system 消息中的客户端指纹；`/v1/responses/compact` 不受支持。
+- 不提供官方的余额/额度查询接口，因此界面只展示到期时间与本地统计的 Token 用量。
 
 ### 内部重试机制
 
@@ -110,7 +126,7 @@ macOS 解包应用位于 `dist/mac-arm64/Codex Auth Switcher.app`；`npm run pac
 
 ## English
 
-Codex Auth Switcher is a cross-platform Electron app with a local OpenAI-compatible proxy. It manages ChatGPT authorization files and DeepSeek/API key accounts, allowing Codex, curl, or trusted LAN clients to use the selected proxy account.
+Codex Auth Switcher is a cross-platform Electron app with a local OpenAI-compatible proxy. It manages ChatGPT authorization files, WorkBuddy authorization files, and DeepSeek/API key accounts, allowing Codex, curl, or trusted LAN clients to use the selected proxy account.
 
 It supports macOS, Windows, and Linux. The UI defaults to English and can switch to Simplified Chinese.
 The web process owns the scheduled authorization refresh loop. It scans every six
@@ -149,6 +165,22 @@ POST /v1/responses
 POST /v1/chat/completions
 GET  /v1/models
 ```
+
+### WorkBuddy accounts
+
+WorkBuddy accounts use a manually extracted login token file in JSON format containing `accessToken` and `refreshToken`:
+
+```json
+{ "accessToken": "...", "refreshToken": "..." }
+```
+
+Name the file `*.workbuddy.json` and place it in the auth directory, or import it through **Local proxy → Add WorkBuddy** and choose a model. Saving verifies the authorization immediately: the session token is refreshed when needed, a `ck_` API key valid for 24 hours is minted, and the normalized account file is written back.
+
+- The session token expires after about 28 days and is refreshed through WorkBuddy's OAuth token endpoint with `refreshToken` when it is within 24 hours of expiry. The refresh token expires after about 30 days; import the authorization file again after it expires.
+- Expiring `ck_` API keys are re-minted automatically. The account card shows the expiry of the session token, refresh token, and API key, plus local token usage statistics.
+- Models come from the model list supported by WorkBuddy; switching accounts tries to sync the current Codex model. A request `model` that is not in the list (for example a Codex default model name) falls back to the account model.
+- With the account selected, `/v1/responses` and `/v1/chat/completions` are translated to WorkBuddy's streaming Chat Completions protocol and client fingerprints are removed from system messages. `/v1/responses/compact` is not supported.
+- WorkBuddy has no official balance/quota endpoint, so the UI shows expiry times and locally measured token usage.
 
 ### Internal retry mechanism
 

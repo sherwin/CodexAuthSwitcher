@@ -1,7 +1,8 @@
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 export function curlCommand(state, _config = '', { masked = false, platform = process.platform, host = '127.0.0.1', stream = false,
-    model = state.selected_provider === 'codebuddy-cli' ? 'hy4flash' : state.selected_provider === 'deepseek' ? 'deepseek-flash' : 'gpt-6.2-sol' } = {}) {
+    model = state.selected_provider === 'codebuddy-cli' ? 'hy4flash' : state.selected_provider === 'deepseek' ? 'deepseek-flash'
+        : state.selected_provider === 'workbuddy' ? 'hy4flash-free' : 'gpt-6.2-sol' } = {}) {
     if (!Number.isInteger(state.port) || state.port < 1 || state.port > 65535 ||
         typeof state.key !== 'string' || !state.key || /[\r\n]/.test(state.key)) {
         throw new Error('Local proxy configuration is invalid.');

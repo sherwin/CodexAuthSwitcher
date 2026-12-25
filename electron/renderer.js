@@ -217,6 +217,108 @@ if (codeBuddyDialog) {
     });
 }
 
+const workBuddyDialog = document.querySelector('#workbuddy-dialog');
+let openWorkBuddy = () => {};
+if (workBuddyDialog) {
+    const form = workBuddyDialog.querySelector('form');
+    const name = form.querySelector('#workbuddy-name');
+    const model = form.querySelector('#workbuddy-model');
+    const file = form.querySelector('#workbuddy-import');
+    const status = form.querySelector('#workbuddy-status');
+    const buttons = [...form.querySelectorAll('button')];
+    let saving = false;
+    let editing = null;
+    let modelsLoaded = false;
+    let importedAuth = null;
+
+    async function loadModels(selected) {
+        if (!modelsLoaded) {
+            const result = await call('workbuddy', { models: true });
+            model.replaceChildren();
+            for (const item of result.models || []) {
+                const option = element('option', '', item.name && item.name !== item.id ? `${item.name} · ${item.id}` : item.id);
+                option.value = item.id;
+                model.append(option);
+            }
+            modelsLoaded = true;
+        }
+        if (selected && ![...model.options].some(option => option.value === selected)) {
+            const option = element('option', '', selected);
+            option.value = selected;
+            model.append(option);
+        }
+        model.value = selected || 'hy4flash-free';
+    }
+
+    openWorkBuddy = async item => {
+        editing = item || null;
+        importedAuth = null;
+        form.reset();
+        name.value = item ? item.name.replace(/\.workbuddy\.json$/, '') : '';
+        name.disabled = Boolean(item);
+        form.querySelector('h2').textContent = tr(item ? '编辑 WorkBuddy 账号' : '添加 WorkBuddy 账号');
+        status.textContent = '';
+        file.required = !item;
+        workBuddyDialog.showModal();
+        try { await loadModels(item?.model || 'hy4flash-free'); }
+        catch (error) { status.textContent = tr(error.message.replace(/ \([a-z0-9_]+\)$/i, '')); }
+    };
+
+    document.querySelector('#add-workbuddy').addEventListener('click', () => void openWorkBuddy());
+    workBuddyDialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+    form.querySelector('#cancel-workbuddy').addEventListener('click', () => workBuddyDialog.close());
+    file.addEventListener('change', async () => {
+        const selected = file.files[0];
+        importedAuth = null;
+        if (!selected) return;
+        try {
+            if (selected.size > 65536) throw new Error();
+            const parsed = JSON.parse(await selected.text());
+            const tokens = parsed && typeof parsed.tokens === 'object' && parsed.tokens ? parsed.tokens : {};
+            const access = parsed?.accessToken ?? parsed?.access_token ?? tokens.access_token;
+            const refresh = parsed?.refreshToken ?? parsed?.refresh_token ?? tokens.refresh_token;
+            if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' ||
+                (parsed.provider !== undefined && parsed.provider !== 'workbuddy') ||
+                typeof access !== 'string' || !access || typeof refresh !== 'string' || !refresh) throw new Error();
+            importedAuth = parsed;
+            if (typeof parsed.model === 'string' && parsed.model.trim()) {
+                if (![...model.options].some(option => option.value === parsed.model.trim())) {
+                    const option = element('option', '', parsed.model.trim());
+                    option.value = parsed.model.trim();
+                    model.append(option);
+                }
+                model.value = parsed.model.trim();
+            }
+            status.textContent = tr('已读取 WorkBuddy 授权文件，可以保存并验证。');
+        } catch { status.textContent = tr('请选择有效的 WorkBuddy 授权 JSON。'); }
+    });
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (saving || !form.reportValidity()) return;
+        if (!editing && !importedAuth) {
+            status.textContent = tr('请选择有效的 WorkBuddy 授权 JSON。');
+            return;
+        }
+        saving = true;
+        buttons.forEach(button => { button.disabled = true; });
+        status.textContent = tr('正在验证 WorkBuddy 授权并创建 API Key…');
+        try {
+            const input = { name: name.value.trim(), model: model.value, edit: Boolean(editing) };
+            if (importedAuth) input.auth = importedAuth;
+            const result = await call('workbuddy', input);
+            workBuddyDialog.close();
+            await refresh();
+            const syncText = codexSyncMessage(result?.codex_model);
+            message(tr('WorkBuddy 账号已保存。') + (syncText ? ' ' + syncText : ''), Boolean(result?.codex_model?.error));
+        } catch (error) {
+            status.textContent = tr(error.message.replace(/ \([a-z0-9_]+\)$/i, ''));
+        } finally {
+            saving = false;
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    });
+}
+
 document.querySelector('#add-deepseek').addEventListener('click', () => openDeepSeek());
 document.querySelector('#cancel-deepseek').addEventListener('click', () => document.querySelector('#deepseek-dialog').close());
 document.querySelector('#deepseek-dialog').addEventListener('cancel', event => { if (savingDeepSeek) event.preventDefault(); });
@@ -1214,7 +1316,7 @@ function message(text, error = false) {
 
 async function call(action, input) {
     const result = await api.call(action, input);
-    if (!result.ok && action === 'codebuddy') throw new Error(tr(result.error));
+    if (!result.ok && (action === 'codebuddy' || action === 'workbuddy')) throw new Error(tr(result.error));
     if (!result.ok) throw new Error(`${result.error}${result.code ? ` (${result.code})` : ''}`);
     return result.result;
 }
@@ -1273,7 +1375,7 @@ function renderAccounts(target, direct) {
     const cards = [], manualCards = [];
     if (!items.length) { target.replaceChildren(element('p', 'muted', '此目录没有 JSON 授权文件，请选择授权目录。')); return; }
     for (const item of items) {
-        if (direct && ['deepseek', 'codebuddy-cli'].includes(item.provider)) continue;
+        if (direct && ['deepseek', 'codebuddy-cli', 'workbuddy'].includes(item.provider)) continue;
         const cached = usage.get(item.name);
         const data = cached?.data;
         const limits = data?.rate_limit || data?.rateLimitsByLimitId?.codex || data?.rateLimits;
@@ -1334,6 +1436,41 @@ function renderAccounts(target, direct) {
             if (item.fixed_model) card.append(element('p', 'muted', tr('代理实际模型：') + item.fixed_model));
             card.append(element('p', 'card-status', 'Responses / Chat Completions · API Key 已保存'),
                 element('p', 'card-status', '可作为代理出口，也可设为 Codex 直连地址'));
+            cards.push(card);
+            continue;
+        }
+        if (item.provider === 'workbuddy') {
+            label.append(element('span', 'plan', 'WorkBuddy'));
+            const edit = element('button', '', '编辑配置');
+            edit.disabled = busy;
+            edit.addEventListener('click', () => openWorkBuddy(item));
+            const check = element('button', '', '检测授权');
+            check.disabled = busy;
+            check.addEventListener('click', async () => {
+                check.disabled = true;
+                message('正在验证 WorkBuddy 授权…');
+                try {
+                    await call('workbuddy', { check: true, name: item.name });
+                    message('WorkBuddy 授权有效。');
+                } catch (error) { message(error.message, true); }
+                finally { check.disabled = busy; }
+            });
+            actions.replaceChildren(refreshButton, edit, check, select);
+            const info = cached?.workbuddy || item.workbuddy || {};
+            const profile = info.profile || {};
+            const workBuddyMetrics = element('div', 'metrics');
+            workBuddyMetrics.append(
+                metric('会话令牌', info.accessTokenExpiresAt ? date(info.accessTokenExpiresAt, false) : '—',
+                    info.accessTokenExpiresAt ? date(info.accessTokenExpiresAt) : '到期时间未知', expiryColor(info.accessTokenExpiresAt)),
+                metric('刷新令牌', info.refreshTokenExpiresAt ? date(info.refreshTokenExpiresAt, false) : '—',
+                    info.refreshTokenExpiresAt ? date(info.refreshTokenExpiresAt) : '到期时间未知', expiryColor(info.refreshTokenExpiresAt)),
+                metric('API Key 到期', info.keyExpiresAt ? date(info.keyExpiresAt, false) : '—',
+                    info.keyExpiresAt ? date(info.keyExpiresAt) + ' · ' + tr('自动重铸') : '使用时自动创建', expiryColor(info.keyExpiresAt)));
+            card.append(header, workBuddyMetrics,
+                element('p', 'muted', tr('代理实际模型：') + (info.model || item.model || '—')),
+                element('p', 'muted', tr('账号：') + (profile.nickname || profile.phone || profile.uid || '—')),
+                element('p', `card-status ${cached?.error ? 'error' : ''}`, cached?.error ||
+                    (cached ? `已更新 ${date(cached.fetchedAt)} · ${date(item.modifiedAt)} 保存` : '查询授权状态中…')));
             cards.push(card);
             continue;
         }
@@ -1575,8 +1712,7 @@ async function refresh() {
         document.querySelector('#codex-directory-path').textContent = result.authDirectory;
         render();
         void loadCodexModels();
-        await Promise.all(items.filter(item => !['deepseek', 'codebuddy-cli'].includes(item.provider)).map(item => refreshAccount(item.name)));
-    } catch (error) { message(error.message, true); }
+        await Promise.all(items.filter(item => !['deepseek', 'codebuddy-cli'].includes(item.provider)).map(item => refreshAccount(item.name)));    } catch (error) { message(error.message, true); }
     finally { document.querySelector('#refresh').disabled = false; }
 }
 

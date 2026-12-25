@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import TOML from '@iarna/toml';
 import { atomicWrite, locked, ProxyError } from './storage.mjs';
 import { workbuddyModels } from './workbuddy-models.mjs';
+import { isWorkBuddy, workBuddyModelList, workBuddyDefaultModel } from './workbuddy.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -380,6 +381,10 @@ async function selectedAccountInfo(directory) {
         return { name, provider: 'codebuddy-cli',
             model: typeof record.model === 'string' && record.model.trim() ? record.model.trim() : 'hy4flash' };
     }
+    if (isWorkBuddy(record)) {
+        return { name, provider: 'workbuddy',
+            model: typeof record.model === 'string' && record.model.trim() ? record.model.trim() : workBuddyDefaultModel };
+    }
     if (record.provider === 'deepseek' || typeof record.DEEPSEEK_API_KEY === 'string') {
         const fixed = record.fixed_model == null ? '' : String(record.fixed_model).trim();
         return { name, provider: 'deepseek', model: fixed || null };
@@ -434,6 +439,17 @@ async function materializeModelEntry(codexHome, slug, { catalogModels, builtin, 
     if (index >= 0) {
         const base = await modelBase(codexHome, catalogModels);
         return { entry: buildWorkBuddyEntry(base, workbuddyModels[index], index), source: 'workbuddy' };
+    }
+    // 产品配置中存在但未收录进模板的 WorkBuddy 模型 ID：按通用参数生成可切换的目录条目。
+    const listedIndex = workBuddyModelList().findIndex(item => item.id === slug);
+    if (listedIndex >= 0) {
+        const listed = workBuddyModelList()[listedIndex];
+        const base = await modelBase(codexHome, catalogModels);
+        const template = { slug: listed.id, display_name: listed.name || listed.id, description: listed.description || '',
+            context_window: listed.context_window || 300000, max_context_window: listed.max_context_window || 1000000,
+            supports_images: true, supports_tools: true, default_reasoning_level: 'medium',
+            supported_reasoning_levels: ['medium'] };
+        return { entry: buildWorkBuddyEntry(base, template, listedIndex), source: 'workbuddy' };
     }
     if (builtin.available) {
         const match = builtin.models.find(item => item.slug === slug);

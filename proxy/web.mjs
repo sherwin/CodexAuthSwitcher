@@ -10,6 +10,7 @@ import { desktopHTML, webAsset } from './web-assets.mjs';
 import { createWebOperations } from './web-operations.mjs';
 import { createWebRuntime } from './web-runtime.mjs';
 import { isDeepSeek, deepSeekSettings } from './credentials.mjs';
+import { validateWorkBuddyImport } from './workbuddy.mjs';
 import { createRefreshService } from './refresh-service.mjs';
 
 const loginFile = new URL('./web-login.html', import.meta.url);
@@ -17,6 +18,7 @@ const routes = new Map([
     ['GET /api/accounts', '/admin/accounts'], ['GET /api/status', '/health'],
     ['POST /api/usage', '/admin/usage'], ['POST /api/select', '/admin/select'],
     ['POST /api/deepseek', '/admin/deepseek'], ['POST /api/codebuddy', '/admin/codebuddy'],
+    ['POST /api/workbuddy', '/admin/workbuddy'],
     ['POST /api/auth-file', '/admin/auth-file'], ['POST /api/configure', '/admin/configure'],
     ['GET /api/statistics', '/admin/statistics'], ['POST /api/unconfigure', '/admin/unconfigure'],
     ['GET /api/requestLogs', '/admin/request-logs'], ['POST /api/requestLogs', '/admin/request-logs'],
@@ -95,13 +97,22 @@ export async function createWeb({ directory = defaultDirectory, password, host =
                 const record = typeof data.auth === 'string' ? JSON.parse(data.auth) : data.auth;
                 const deepseek = isDeepSeek(record);
                 if (deepseek) deepSeekSettings(record);
-                if ((!record?.tokens?.access_token || !record?.tokens?.refresh_token || record.OPENAI_API_KEY) && !deepseek)
-                    return send(400, { error: '需要有效的 ChatGPT 或 DeepSeek 授权 JSON 文件' });
+                let workbuddy = null;
+                if (!deepseek && record && typeof record === 'object' && !Array.isArray(record)) {
+                    // 支持原始提取文件 {accessToken, refreshToken} 或已规范化的 WorkBuddy 账号文件。
+                    const candidate = (record.provider === undefined || record.provider === 'workbuddy') &&
+                        (typeof record.accessToken === 'string' || record.tokens?.access_token)
+                        ? { ...record, provider: 'workbuddy' } : null;
+                    if (candidate) workbuddy = validateWorkBuddyImport(candidate);
+                }
+                if ((!record?.tokens?.access_token || !record?.tokens?.refresh_token || record.OPENAI_API_KEY) && !deepseek && !workbuddy)
+                    return send(400, { error: '需要有效的 ChatGPT、DeepSeek 或 WorkBuddy 授权 JSON 文件' });
                 const state = await readJSON(path.join(directory, 'proxy.json'));
-                const file = accountPath(state, data.name);
+                const fileName = workbuddy && (typeof data.name !== 'string' || !data.name) ? 'workbuddy.workbuddy.json' : data.name;
+                const file = accountPath(state, fileName);
                 try { await fs.access(file); return send(409, { error: '同名文件已存在，请重命名后导入' }); }
                 catch (e) { if (e.code !== 'ENOENT') throw e; }
-                await writeJSON(file, record); send(200, { ok: true }); return;
+                await writeJSON(file, workbuddy || record); send(200, { ok: true }); return;
             }
             const requestUrl = new URL(req.url, 'http://localhost');
             const route = routes.get(req.method + ' ' + (requestUrl.pathname === '/api/statistics' ? requestUrl.pathname : req.url));

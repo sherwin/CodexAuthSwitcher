@@ -15,6 +15,10 @@ export async function accountFiles(authDirectory, fsApi = fs) {
 }
 
 function expiry(record) { return claims(record?.tokens?.access_token || '').exp || 0; }
+// WorkBuddy 还需要观察 ck_ Key 的重铸，令牌未变时 Key 续期也算已刷新。
+function refreshStamp(record) {
+    return `${expiry(record)}:${record?.workbuddy_key?.expires_ts || 0}`;
+}
 
 export async function refreshAll({ directory = defaultDirectory, fsApi = fs,
     fetchUpstream = upstreamFetch(), log = console.log } = {}) {
@@ -31,7 +35,7 @@ export async function refreshAll({ directory = defaultDirectory, fsApi = fs,
         }
         try {
             const after = await credentials.get(file);
-            const changed = expiry(after) !== expiry(before);
+            const changed = refreshStamp(after) !== refreshStamp(before);
             results.push({ name, status: changed ? 'refreshed' : 'valid', expiresAt: expiry(after) });
         } catch (error) {
             results.push({ name, status: 'error', code: error.code || 'refresh_failed', error: error.message });

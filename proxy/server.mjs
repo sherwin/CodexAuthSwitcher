@@ -28,6 +28,10 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
     encodeCursorAgentText, encodeCursorAgentTurnEnded } from './cursor-connect.mjs';
 
 import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
+import { isWorkBuddy, ensureWorkBuddyRecord, workBuddySettings, workBuddyUsage, workBuddyModelList,
+    workBuddyAccountStatus, workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
+    normalizeWorkBuddyRecord, workBuddyFileName } from './workbuddy.mjs';
+import { proxyWorkBuddy, resolveWorkBuddyModel } from './workbuddy-proxy.mjs';
 
 const codeBuddySuffix = '.codebuddy.json';
 const maxBody = 32 * 1024 * 1024;
@@ -159,6 +163,27 @@ function authenticated(request, key) {
     return actual.length === expected.length && timingSafeEqual(actual, expected) && !request.headers.origin;
 }
 
+// 解析前端/Web 导入的 WorkBuddy 授权内容（原始 {accessToken, refreshToken} 或已规范化账号文件）。
+function workBuddyImportRecord(rawInput, modelValue) {
+    let raw = rawInput;
+    if (typeof raw === 'string') {
+        try { raw = JSON.parse(raw); }
+        catch { throw new ProxyError('请导入有效的 WorkBuddy 授权文件。', 'invalid_workbuddy_auth', 400); }
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (raw.provider !== undefined && raw.provider !== 'workbuddy')) {
+        throw new ProxyError('请导入有效的 WorkBuddy 授权文件。', 'invalid_workbuddy_auth', 400);
+    }
+    // 仅保留 WorkBuddy 相关字段，避免把任意文件中无关的密钥字段写入账号文件。
+    const candidate = {};
+    for (const key of ['provider', 'tokens', 'model', 'workbuddy_key', 'updated_at', 'last_refresh']) {
+        if (raw[key] !== undefined) candidate[key] = raw[key];
+    }
+    for (const key of ['accessToken', 'access_token', 'refreshToken', 'refresh_token']) {
+        if (raw[key] !== undefined) candidate[key] = raw[key];
+    }
+    return normalizeWorkBuddyRecord(candidate, { model: normalizeWorkBuddyModel(modelValue ?? raw.model) });
+}
+
 export async function createGateway(directory, { fetchUpstream = upstreamFetch(), fetchSubscription = fetchUpstream, codexHome = codexDirectory } = {}) {
     const statePath = path.join(directory, 'proxy.json');
     const initial = await readJSON(statePath);
@@ -201,6 +226,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
     async function syncCodexModelForAccount(record) {
         let model = null;
         if (isCodeBuddy(record)) model = codeBuddySettings(record).model;
+        else if (isWorkBuddy(record)) model = workBuddySettings(record).model;
         else if (isDeepSeek(record)) model = deepSeekSettings(record).fixed_model || null;
         if (!model) return { synced: false, reason: 'no_fixed_model' };
         const before = await codexModelsState({ directory, codexHome });
@@ -247,6 +273,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
         if (state.mode === 'auth_file') await syncActive(state.auth_directory, codexHome);
         const file = accountPath(state, name);
         let record = await credentials.get(file);
+        if (isWorkBuddy(record)) return workBuddyUsage(record);
         if (isDeepSeek(record)) {
             return { data: null, subscription: null, fetchedAt: new Date().toISOString(), tokenExpiresAt: null };
         }
@@ -553,7 +580,8 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const verified = state.mode === 'key' && configuration.matches &&
                     codexConnection?.fingerprint === configuration.fingerprint;
                 sendJSON(response, 200, { service: provider, selected_file: state.selected_file || null,
-                    selected_provider: isCodeBuddy(selected) ? 'codebuddy-cli' : isDeepSeek(selected) ? 'deepseek' : 'openai',
+                    selected_provider: isCodeBuddy(selected) ? 'codebuddy-cli' : isWorkBuddy(selected) ? 'workbuddy'
+                        : isDeepSeek(selected) ? 'deepseek' : 'openai',
                     enabled: state.enabled, mode: state.mode || (state.enabled ? 'key' : 'unconfigured'),
                     proxy_running: true, codex_mode: state.mode || (state.enabled ? 'key' : 'unconfigured'),
                     restore_available: Boolean(state.config_backup && state.config_path && state.installed_config_hash),
@@ -580,10 +608,19 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     if (isDeepSeek(record)) {
                         try { base = deepSeekSettings(record).base_url; } catch { base = null; }
                     }
+                    let workBuddy = null;
+                    if (isWorkBuddy(record)) {
+                        try {
+                            workBuddy = { model: workBuddySettings(record).model, profile: workBuddyProfile(record),
+                                ...workBuddyExpiry(record) };
+                        } catch { workBuddy = null; }
+                    }
                     accounts.push({ name: entry.name, modifiedAt: stat.mtime.toISOString(),
-                        provider: isCodeBuddy(record) ? 'codebuddy-cli' : isDeepSeek(record) ? 'deepseek' : 'openai',
+                        provider: isCodeBuddy(record) ? 'codebuddy-cli' : isWorkBuddy(record) ? 'workbuddy'
+                            : isDeepSeek(record) ? 'deepseek' : 'openai',
                         ...(isDeepSeek(record) ? { base_url: base, fixed_model: deepSeekSettings(record).fixed_model || null } : {}),
                         ...(isCodeBuddy(record) ? { cli_path: record.cli_path, model: record.model } : {}),
+                        ...(isWorkBuddy(record) ? { model: workBuddy?.model || null, workbuddy: workBuddy } : {}),
                         tokenExpiresAt: claims(record.tokens?.access_token || '').exp || null,
                         active: entry.name === state.selected_file });
                 }
@@ -728,6 +765,71 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     sendJSON(response, 200, { ok: true, name, ...(deepSeekCodexModel ? { codex_model: deepSeekCodexModel } : {}) });
                     return;
                 }
+                if (url.pathname === '/admin/workbuddy') {
+                    if (input.models === true) {
+                        sendJSON(response, 200, { ok: true, models: workBuddyModelList() });
+                        return;
+                    }
+                    if (typeof name !== 'string' || !name.trim()) {
+                        throw new ProxyError('请填写 WorkBuddy 账号名称。', 'invalid_workbuddy_account', 400);
+                    }
+                    const fileName = workBuddyFileName(name);
+                    const file = accountPath(state, fileName);
+                    if (input.check === true) {
+                        const record = await readJSON(file).catch(error => {
+                            if (error.code !== 'ENOENT') throw error;
+                            return null;
+                        });
+                        if (!isWorkBuddy(record)) throw new ProxyError('WorkBuddy 授权文件无效。', 'invalid_workbuddy_account', 404);
+                        const status = await workBuddyAccountStatus(record, fetchUpstream);
+                        sendJSON(response, 200, { ok: true, ...status });
+                        return;
+                    }
+                    let previous = null;
+                    let next;
+                    if (input.edit === true) {
+                        previous = await readJSON(file).catch(error => {
+                            if (error.code !== 'ENOENT') throw error;
+                            return null;
+                        });
+                        if (!isWorkBuddy(previous)) throw new ProxyError('只能修改已有的 WorkBuddy 账号。', 'invalid_account', 409);
+                        next = input.auth !== undefined
+                            ? workBuddyImportRecord(input.auth, input.model ?? previous.model)
+                            : normalizeWorkBuddyRecord(previous, { model: normalizeWorkBuddyModel(input.model ?? previous.model) });
+                    } else {
+                        next = workBuddyImportRecord(input.auth, input.model);
+                    }
+                    await locked(path.join(directory, 'state.mutex'), async () => {
+                        const latest = await readJSON(statePath);
+                        if (latest.auth_directory !== state.auth_directory)
+                            throw new ProxyError('账号配置已变化，请重新切换。', 'account_changed', 409);
+                        const existing = await fs.lstat(file).catch(error => {
+                            if (error.code !== 'ENOENT') throw error;
+                            return null;
+                        });
+                        if (input.edit === true && !existing?.isFile())
+                            throw new ProxyError('只能修改已有的 WorkBuddy 账号。', 'invalid_account', 409);
+                        if (input.edit !== true && existing)
+                            throw new ProxyError('同名账号已存在，请换一个名称。', 'account_exists', 409);
+                        await writeJSON(file, next);
+                    });
+                    let ensured;
+                    try {
+                        // 写入后立即用真实上游验证：必要时刷新会话令牌并铸造 ck_ API Key。
+                        ensured = await ensureWorkBuddyRecord(file, next, fetchUpstream, { forceMint: true });
+                    } catch (error) {
+                        // 验证失败回滚，避免留下无法使用的账号文件。
+                        if (previous) await writeJSON(file, previous).catch(() => {});
+                        else await fs.rm(file, { force: true }).catch(() => {});
+                        throw error;
+                    }
+                    let workBuddyCodexModel = null;
+                    if (state.selected_file === fileName) workBuddyCodexModel = await syncCodexModelForAccount(ensured);
+                    sendJSON(response, 200, { ok: true, name: fileName, model: ensured.model,
+                        profile: workBuddyProfile(ensured),
+                        ...(workBuddyCodexModel ? { codex_model: workBuddyCodexModel } : {}) });
+                    return;
+                }
                 if (url.pathname === '/admin/custom') {
                     await configureCustom(directory, input.base_url, input.api_key, path.join(codexDirectory, 'config.toml'), path.join(codexDirectory, 'auth.json'));
                     configurationGeneration++;
@@ -754,10 +856,11 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         if (!check.ok) throw await responseError(check);
                         await check.body?.cancel();
                     } else if (isCodeBuddy(selected)) await testCodeBuddy(codeBuddySettings(selected));
+                    else if (isWorkBuddy(selected)) { /* selectedRecord 已校验并确保 WorkBuddy 会话令牌与 ck_ Key 可用。 */ }
                     else await usage(name);
                     await locked(path.join(directory, 'state.mutex'), async () => {
                         const latest = await readJSON(statePath);
-                        if (isDeepSeek(selected) || isCodeBuddy(selected)) {
+                        if (isDeepSeek(selected) || isCodeBuddy(selected) || isWorkBuddy(selected)) {
                             const current = await readJSON(accountPath(latest, name));
                             if (latest.auth_directory !== state.auth_directory || JSON.stringify(current) !== JSON.stringify(selected))
                                 throw new ProxyError('账号配置已变化，请重新切换。', 'account_changed', 409);
@@ -967,48 +1070,70 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                     message: initialError.message || 'Token refresh failed.' });
                 if (!(await switchQueuedAccount())) throw initialError;
             }
+            if (route[1] === 'models' && isWorkBuddy(record)) {
+                sendJSON(response, 200, { object: 'list', data: workBuddyModelList().map(model => ({
+                    id: model.id, object: 'model', owned_by: 'workbuddy' })) });
+                return;
+            }
             let body;
             let stream = false;
             let upstreamStream = false;
+            let workBuddyInput = null;
             if (request.method === 'POST') {
                 const input = await bodyJSON(request);
                 requestBody = input;
                 scheduleInput = input;
                 requestModel = typeof input.model === 'string' ? input.model : null;
-                const selectedUpstream = upstream(record, route[1]);
-                if (selectedUpstream.fixed_model) {
-                    input.model = selectedUpstream.fixed_model;
-                    requestModel = input.model;
-                }
-                if (input.previous_response_id) throw new ProxyError('Send full conversation input when using account switching.', 'unsupported_continuation', 400);
-                if (route[1] === 'responses/compact' && isDeepSeek(record)) {
-                    throw new ProxyError('DeepSeek 未提供 Responses compact 接口。', 'unsupported_wire_api', 400);
-                }
-                if (route[1] === 'responses') {
-                    if (input.stream != null && typeof input.stream !== 'boolean') {
+                if (isWorkBuddy(record)) {
+                    if (route[1] === 'responses/compact')
+                        throw new ProxyError('WorkBuddy 未提供 Responses compact 接口。', 'unsupported_wire_api', 400);
+                    if (route[1] === 'responses') {
+                        if (input.stream != null && typeof input.stream !== 'boolean')
+                            throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
+                    } else if (typeof input.stream !== 'undefined' && typeof input.stream !== 'boolean') {
                         throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
                     }
                     stream = input.stream === true;
-                    const legacy = upstream(record, route[1]).url.startsWith('https://chatgpt.com/backend-api/codex/');
-                    upstreamStream = legacy || stream;
-                    input.store = false;
-                    input.stream = upstreamStream;
-                    if (legacy) {
-                        input.instructions ??= '';
-                        if (typeof input.input === 'string') input.input = [{ role: 'user',
-                            content: [{ type: 'input_text', text: input.input }] }];
+                    requestModel = resolveWorkBuddyModel(input.model, workBuddySettings(record).model);
+                    workBuddyInput = input;
+                } else {
+                    const selectedUpstream = upstream(record, route[1]);
+                    if (selectedUpstream.fixed_model) {
+                        input.model = selectedUpstream.fixed_model;
+                        requestModel = input.model;
                     }
+                    if (input.previous_response_id) throw new ProxyError('Send full conversation input when using account switching.', 'unsupported_continuation', 400);
+                    if (route[1] === 'responses/compact' && isDeepSeek(record)) {
+                        throw new ProxyError('DeepSeek 未提供 Responses compact 接口。', 'unsupported_wire_api', 400);
+                    }
+                    if (route[1] === 'responses') {
+                        if (input.stream != null && typeof input.stream !== 'boolean') {
+                            throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
+                        }
+                        stream = input.stream === true;
+                        const legacy = upstream(record, route[1]).url.startsWith('https://chatgpt.com/backend-api/codex/');
+                        upstreamStream = legacy || stream;
+                        input.store = false;
+                        input.stream = upstreamStream;
+                        if (legacy) {
+                            input.instructions ??= '';
+                            if (typeof input.input === 'string') input.input = [{ role: 'user',
+                                content: [{ type: 'input_text', text: input.input }] }];
+                        }
+                    }
+                    if (route[1] === 'chat/completions') {
+                        if (typeof input.stream !== 'undefined' && typeof input.stream !== 'boolean')
+                            throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
+                        stream = input.stream === true;
+                        upstreamStream = stream;
+                    }
+                    body = JSON.stringify(input);
                 }
-                if (route[1] === 'chat/completions') {
-                    if (typeof input.stream !== 'undefined' && typeof input.stream !== 'boolean')
-                        throw new ProxyError('stream 必须为 true 或 false。', 'invalid_stream', 400);
-                    stream = input.stream === true;
-                    upstreamStream = stream;
-                }
-                body = JSON.stringify(input);
             }
             if (request.method === 'POST') {
                 if (!(await switchQueuedAccount())) throw new ProxyError('所有代理出口账号都达到调度阈值或处于冷却状态，请稍后重试。', 'all_accounts_rate_limited', 429);
+                // 兜底切换后出口账号类型可能变化：确保正文与当前账号类型匹配。
+                if (!isWorkBuddy(record) && body === undefined && requestBody) body = JSON.stringify(requestBody);
             }
             controller = new AbortController();
             controllers.add(controller);
@@ -1024,6 +1149,34 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             let capacityRetries = 0;
             const capacityRetry = normalizeCapacityRetrySettings(state.capacity_retry);
             for (let attempt = 0; normalizeSchedulingSettings(state.scheduling).keep_alive || attempt < 2 + capacityRetry.max_retries; attempt++) {
+                if (isWorkBuddy(record)) {
+                    if (route[1] === 'responses/compact')
+                        throw new ProxyError('WorkBuddy 未提供 Responses compact 接口。', 'unsupported_wire_api', 400);
+                    const input = workBuddyInput ?? requestBody;
+                    try {
+                        const completed = await proxyWorkBuddy({ record, route: route[1], input, response, fetchUpstream });
+                        requestModel = completed.model;
+                        tokenUsage = completed.usage;
+                        metrics.last_account = name;
+                        metrics.completed_requests++;
+                        completionCounted = true;
+                        return;
+                    } catch (error) {
+                        attemptCount++;
+                        attemptErrors.push({ attempt: attemptCount, account: name, status: error.status || 502,
+                            code: error.code || 'workbuddy_failed', message: error.message || 'WorkBuddy request failed.' });
+                        // 流式响应已开始写出后无法改道，直接按错误收尾。
+                        if (response.headersSent) throw error;
+                        const retryable = ['workbuddy_unauthorized', 'workbuddy_rate_limited', 'workbuddy_upstream_unavailable']
+                            .includes(error.code);
+                        if (retryable && await switchQueuedAccount({ allowKeepAlive: true })) {
+                            statisticsAccount = usageAccount(name, record);
+                            attempt = -1;
+                            continue;
+                        }
+                        throw error;
+                    }
+                }
                 const target = upstream(record, route[1]);
                 if (!target.token) throw new ProxyError('Account has no usable token.', 'login_required', 401);
                 const headers = { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json',
