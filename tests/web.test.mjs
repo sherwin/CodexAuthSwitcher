@@ -23,6 +23,9 @@ test('LAN web requires login and same-origin guarded mutations, exposes only app
  assert.equal((await fetch(base+'/',{headers})).status,200);
  assert.equal((await fetch(base+'/api/accounts',{headers})).status,200);
  assert.equal(calls[0][0],'/admin/accounts');
+ const credits=await fetch(base+'/api/workbuddy/credits',{method:'POST',headers:{...headers,'X-Switcher-Web':'1','Content-Type':'application/json'},body:JSON.stringify({name:'wb.workbuddy.json'})});
+ assert.equal(credits.status,200);
+ assert.deepEqual(calls.at(-1),['/admin/workbuddy',{name:'wb.workbuddy.json',credits:true}]);
  assert.equal((await fetch(base+'/api/auth-file',{method:'POST',headers,body:'{}'})).status,403);
  assert.equal((await fetch(base+'/api/auth-file',{method:'POST',headers:{...headers,Origin:'http://evil.test','X-Switcher-Web':'1'},body:'{}'})).status,403);
  assert.equal((await fetch(base+'/api/restore',{method:'POST',headers:{...headers,'X-Switcher-Web':'1'},body:'{}'})).status,404);

@@ -350,6 +350,17 @@ test('selected WorkBuddy account proxies chat, Responses, models, usage and stat
     assert.equal(creditsOnly.credits.remaining, 1939.66);
     assert.equal(creditsOnly.credits.groups[0].kind, 'plan_base');
 
+    // 直接 GET 查询：默认当前选中账号，也支持 ?name= 指定账号，其他查询参数仍被拒绝。
+    const direct = await f.call('/admin/workbuddy/credits');
+    assert.equal(direct.status, 200);
+    const directPayload = await direct.json();
+    assert.equal(directPayload.account, 'wb.workbuddy.json');
+    assert.equal(directPayload.credits.remaining, 1939.66);
+    const named = await f.call('/admin/workbuddy/credits?name=wb.workbuddy');
+    assert.equal(named.status, 200);
+    assert.equal((await named.json()).account, 'wb.workbuddy.json');
+    assert.equal((await f.call('/admin/workbuddy/credits?name=wb.workbuddy&foo=1')).status, 404);
+
     // 用量按 WorkBuddy 会话 uid 归并（ck_ Key 每日轮换不影响），5 次请求各 15 Token。
     assert.ok(await waitFor(async () => {
         const stats = await (await f.call('/admin/statistics')).json();

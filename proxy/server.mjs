@@ -406,8 +406,15 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 throw new ProxyError('Management is available only on this computer.', 'local_admin_required', 403);
             }
             const state = await readJSON(statePath);
-            if (url.search && !(request.method === 'GET' && url.pathname === '/admin/statistics' &&
-                [...url.searchParams.keys()].every(key => ['period', 'start', 'end'].includes(key)))) throw new ProxyError('Query parameters are unsupported.', 'unsupported_route', 404);
+            // 统计与积分查询允许携带查询参数；其余路由拒绝查询参数，避免绕过路由校验。
+            const queryAllowed = request.method === 'GET' && (
+                (url.pathname === '/admin/statistics' &&
+                    [...url.searchParams.keys()].every(key => ['period', 'start', 'end'].includes(key))) ||
+                (url.pathname === '/admin/workbuddy/credits' &&
+                    [...url.searchParams.keys()].every(key => key === 'name')));
+            if (url.search && !queryAllowed) {
+                throw new ProxyError('Query parameters are unsupported.', 'unsupported_route', 404);
+            }
             // Cursor performs these account and entitlement probes before it
             // opens the completion stream. They must terminate locally so a
             // fake local session is not rejected by api2/api3. Connect's
@@ -612,6 +619,24 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                 const payload = Buffer.concat(payloadParts);
                 response.writeHead(200, cursorProtoHeaders(request, { stream: true }));
                 response.end(payload);
+                return;
+            }
+            // 直接查询剩余积分：默认当前选中的账号，也可用 ?name=账号名 指定；需本地网关 Key。
+            if (url.pathname === '/admin/workbuddy/credits' && request.method === 'GET') {
+                const requestedName = (url.searchParams.get('name') || state.selected_file || '').trim();
+                if (!requestedName) {
+                    throw new ProxyError('请先选择 WorkBuddy 账号或传入 name 参数。', 'no_account_selected', 400);
+                }
+                const fileName = requestedName.endsWith('.json') ? requestedName : workBuddyFileName(requestedName);
+                const file = accountPath(state, fileName);
+                const stored = await readJSON(file).catch(error => {
+                    if (error.code !== 'ENOENT') throw error;
+                    return null;
+                });
+                if (!isWorkBuddy(stored)) throw new ProxyError('WorkBuddy 授权文件无效。', 'invalid_workbuddy_account', 404);
+                const record = await credentials.get(file);
+                const { credits } = await workBuddyCreditsFor(file, record);
+                sendJSON(response, 200, { ok: true, account: fileName, credits });
                 return;
             }
             if (url.pathname === '/health' && request.method === 'GET') {
@@ -859,7 +884,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                         if (!isWorkBuddy(stored)) throw new ProxyError('WorkBuddy 授权文件无效。', 'invalid_workbuddy_account', 404);
                         const record = await credentials.get(file);
                         const { credits } = await workBuddyCreditsFor(file, record);
-                        sendJSON(response, 200, { ok: true, credits });
+                        sendJSON(response, 200, { ok: true, account: fileName, credits });
                         return;
                     }
                     if (input.check === true) {

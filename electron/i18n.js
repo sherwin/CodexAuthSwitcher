@@ -12,6 +12,10 @@
         'WorkBuddy 账号已保存。': 'WorkBuddy account saved.', '检测授权': 'Check authorization',
         '正在验证 WorkBuddy 授权…': 'Verifying WorkBuddy authorization…', 'WorkBuddy 授权有效。': 'WorkBuddy authorization is valid.',
         '剩余积分': 'Remaining credits',
+        '查询积分': 'Check credits', '直接查询 WorkBuddy 当前剩余积分': 'Query WorkBuddy remaining credits directly',
+        '正在查询 WorkBuddy 积分…': 'Checking WorkBuddy credits…',
+        '套餐基础积分': 'Plan base credits', '套餐赠送积分': 'Plan bonus credits', '购买积分': 'Purchased credits',
+        '平台奖励积分': 'Platform reward credits', '模型专属积分': 'Model-exclusive credits',
         '积分构成：': 'Credit breakdown: ',
         'WorkBuddy 积分查询失败。': 'Failed to query WorkBuddy credits.',
         'WorkBuddy 积分查询失败：': 'Failed to query WorkBuddy credits: ',
@@ -308,6 +312,7 @@
             .replace(/^代理出口已切换到 (.+)，新请求立即生效；Codex 直连授权未改变。$/, 'Proxy account switched to $1; new requests use it immediately. Direct Codex auth is unchanged.')
             .replace(/^刷新 (.+) 的额度和状态$/, 'Refresh usage and status for $1')
             .replace(/^共 ([\d,.]+) · 已用 ([\d,.]+)$/, 'Total $1 · used $2')
+            .replace(/^剩余 ([\d,.]+) 积分（共 ([\d,.]+) · 已用 ([\d,.]+)）。$/, 'Remaining $1 credits (total $2 · used $3).')
             .replace(/^WorkBuddy 积分查询失败：(.+)$/, 'Failed to query WorkBuddy credits: $1')
             .replace(/^WorkBuddy 积分查询失败（HTTP (\d+)）。$/, 'Failed to query WorkBuddy credits (HTTP $1).')
             .replace(/^最近过期时间 (.+)$/, 'Nearest expiry $1')

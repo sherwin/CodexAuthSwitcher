@@ -1495,7 +1495,27 @@ function renderAccounts(target, direct) {
                 } catch (error) { message(error.message, true); }
                 finally { renewButton.disabled = busy; }
             });
-            actions.replaceChildren(refreshButton, renewButton, edit, check, select);
+            const creditsButton = element('button', '', '查询积分');
+            creditsButton.disabled = busy;
+            creditsButton.title = '直接查询 WorkBuddy 当前剩余积分';
+            creditsButton.addEventListener('click', async () => {
+                creditsButton.disabled = true;
+                message('正在查询 WorkBuddy 积分…');
+                try {
+                    const result = await call('workbuddy', { credits: true, name: item.name });
+                    const credits = result.credits || null;
+                    const current = usage.get(item.name) || {};
+                    const existing = current.workbuddy || item.workbuddy || {};
+                    usage.set(item.name, { ...current, fetchedAt: new Date().toISOString(),
+                        workbuddy: { ...existing, credits, creditsError: undefined } });
+                    render();
+                    const fmt = value => Number(value || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+                    message(credits ? `剩余 ${fmt(credits.remaining)} 积分（共 ${fmt(credits.total)} · 已用 ${fmt(credits.used)}）。`
+                        : 'WorkBuddy 积分查询失败。');
+                } catch (error) { message(error.message, true); }
+                finally { creditsButton.disabled = busy; }
+            });
+            actions.replaceChildren(refreshButton, renewButton, creditsButton, edit, check, select);
             const info = cached?.workbuddy || item.workbuddy || {};
             const profile = info.profile || {};
             const creditInfo = info.credits || null;
@@ -1513,7 +1533,14 @@ function renderAccounts(target, direct) {
                     info.refreshTokenExpiresAt ? date(info.refreshTokenExpiresAt) : '到期时间未知', expiryColor(info.refreshTokenExpiresAt)),
                 metric('API Key 到期', info.keyExpiresAt ? date(info.keyExpiresAt, false) : '—',
                     info.keyExpiresAt ? date(info.keyExpiresAt) + ' · ' + tr('自动重铸') : '使用时自动创建', expiryColor(info.keyExpiresAt)));
-            card.append(header, workBuddyMetrics,
+            card.append(header, workBuddyMetrics);
+            const creditGroups = creditInfo && Array.isArray(creditInfo.groups) ? creditInfo.groups : [];
+            if (creditGroups.length) {
+                const breakdown = creditGroups.map(group =>
+                    `${tr(group.name || group.kind)} ${creditText(group.remaining)} / ${creditText(group.total)}`);
+                card.append(element('p', 'muted', tr('积分构成：') + breakdown.join(' · ')));
+            }
+            card.append(
                 element('p', 'muted', tr('代理实际模型：') + (info.model || item.model || '—')),
                 element('p', 'muted', tr('账号：') + (profile.nickname || profile.phone || profile.uid || '—')),
                 element('p', `card-status ${cached?.error ? 'error' : ''}`, cached?.error ||
