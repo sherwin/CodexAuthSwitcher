@@ -69,7 +69,7 @@ else {
         ipcMain.handle('proxy-call', async (_event, action, input) => {
             if (networkBusy && action !== 'status') return { ok: false, error: '网络设置正在更新，请稍后重试。' };
             const allowed = { status: '/health', accounts: '/admin/accounts', statistics: '/admin/statistics', configTest: '/admin/config-test', requestLogs: '/admin/request-logs', requestLog: '/admin/request-logs', settings: '/admin/settings', priority: '/admin/priority', usage: '/admin/usage',
-                select: '/admin/select', deepseek: '/admin/deepseek', codebuddy: '/admin/codebuddy', workbuddy: '/admin/workbuddy', codexApi: '/admin/codex-api', configure: '/admin/configure', authFile: '/admin/auth-file', unconfigure: '/admin/unconfigure', codexModels: '/admin/codex-models' };
+                select: '/admin/select', renew: '/admin/renew', deepseek: '/admin/deepseek', codebuddy: '/admin/codebuddy', workbuddy: '/admin/workbuddy', codexApi: '/admin/codex-api', configure: '/admin/configure', authFile: '/admin/auth-file', unconfigure: '/admin/unconfigure', codexModels: '/admin/codex-models' };
             if (!Object.hasOwn(allowed, action)) throw new Error('Unsupported action.');
             try {
                 const statisticsQuery = action === 'statistics' && input ? '?' + new URLSearchParams(Object.fromEntries(
@@ -79,6 +79,7 @@ else {
                     ['status', 'accounts', 'statistics', 'configTest', 'requestLogs', 'requestLog', 'priority'].includes(action) && (input === undefined || action === 'statistics') ? undefined : action === 'deepseek'
                         ? { name: input?.name, base_url: input?.base_url, api_key: input?.api_key, fixed_model: input?.fixed_model, edit: input?.edit === true }
                         : action === 'codebuddy' || action === 'workbuddy' || action === 'settings' || action === 'priority' || action === 'requestLogs' ? input : action === 'codexModels' ? input : action === 'requestLog' ? undefined
+                        : action === 'renew' ? { name: typeof input?.name === 'string' ? input.name : undefined, force: input?.force === true }
                         : { name: typeof input?.name === 'string' ? input.name : undefined });
                 return { ok: true, result };
             } catch (error) { return { ok: false, error: error.message, code: error.code || 'proxy_unavailable' }; }

@@ -19,6 +19,8 @@ export const workBuddyAppVersion = '5.13.2';
 export const workBuddyKeyName = 'codex-auth-switcher';
 export const workBuddyKeyTtlSeconds = 86400;
 export const workBuddyRefreshWindowSeconds = 86400;
+// ck_ Key 有效期 24 小时，剩余不足 6 小时即提前重铸（定时刷新 6 小时一轮，可在每轮内续上）。
+export const workBuddyKeyRefreshWindowSeconds = 6 * 3600;
 export const workbuddySuffix = '.workbuddy.json';
 export const workBuddyDefaultModel = 'hy4flash-free';
 
@@ -326,13 +328,19 @@ export async function workBuddyAccountStatus(record, fetchUpstream) {
 }
 
 // 确保账号凭据可用：accessToken 临近过期/强制时刷新；ck_ Key 缺失/临近过期/强制时重铸；有变化时写回文件。
-export async function ensureWorkBuddyRecord(file, record, fetchUpstream, { force = false, forceMint = false, failedToken } = {}) {
+export async function ensureWorkBuddyRecord(file, record, fetchUpstream, { force = false, forceMint = false, failedToken, failedKey } = {}) {
     let next = normalizeWorkBuddyRecord(record);
     let tokens = workBuddyTokens(next);
     if (failedToken && tokens.access_token !== failedToken) return next;
     const now = Date.now() / 1000;
     let dirty = JSON.stringify(tokens) !== JSON.stringify(workBuddyTokens(record)) ||
         next.model !== record.model || record.provider !== 'workbuddy';
+    const cached = next.workbuddy_key && typeof next.workbuddy_key === 'object' ? next.workbuddy_key : null;
+    // 并发请求同时遇到 401 时，另一请求已重铸出新 Key，直接复用避免重复铸造。
+    if (failedKey && cached?.key && cached.key !== failedKey) {
+        if (dirty) { next.updated_at = new Date().toISOString(); await writeJSON(file, next); }
+        return next;
+    }
 
     const refreshAccess = async () => {
         if (!tokens.refresh_token) {
@@ -350,9 +358,8 @@ export async function ensureWorkBuddyRecord(file, record, fetchUpstream, { force
         await refreshAccess();
     }
 
-    const cached = next.workbuddy_key && typeof next.workbuddy_key === 'object' ? next.workbuddy_key : null;
     const keyValid = cached && typeof cached.key === 'string' && cached.key.startsWith('ck_') &&
-        Number(cached.expires_ts) > now + 300;
+        Number(cached.expires_ts) > now + workBuddyKeyRefreshWindowSeconds;
     if (!keyValid || forceMint || force) {
         let minted;
         try {

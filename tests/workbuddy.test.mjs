@@ -369,6 +369,72 @@ test('expiring WorkBuddy tokens refresh through Keycloak and expired ck_ keys ar
     assert.equal((await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'))).tokens.access_token, tokenBefore);
 });
 
+test('rejected WorkBuddy API keys are re-minted from the session token and the request is retried', async t => {
+    const upstream = fakeUpstream({ chat: count => count === 1
+        ? Response.json({ code: 401, msg: 'invalid api key' }, { status: 401 })
+        : new Response(chatStream(), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }) });
+    const f = await fixture(t, { upstream });
+    const response = await f.call('/v1/chat/completions', { model: 'hy4flash-free', messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).choices[0].message.content, 'Hello');
+    assert.equal(upstream.calls.mint.length, 2);
+    assert.equal(upstream.calls.chat.length, 2);
+    assert.equal(upstream.calls.chat[0].headers.Authorization, 'Bearer ck_test_1');
+    assert.equal(upstream.calls.chat[1].headers.Authorization, 'Bearer ck_test_2');
+    assert.equal((await readJSON(path.join(f.authDirectory, 'wb.workbuddy.json'))).workbuddy_key.key, 'ck_test_2');
+
+    // 持续 401 时只重铸并重试一次，不无限循环。
+    const alwaysUnauthorized = fakeUpstream({ chat: () => Response.json({ code: 401, msg: 'invalid api key' }, { status: 401 }) });
+    const g = await fixture(t, { upstream: alwaysUnauthorized });
+    const failed = await g.call('/v1/chat/completions', { model: 'hy4flash-free', messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(failed.status, 401);
+    assert.equal((await failed.json()).error.code, 'workbuddy_unauthorized');
+    assert.equal(alwaysUnauthorized.calls.mint.length, 2);
+    assert.equal(alwaysUnauthorized.calls.chat.length, 2);
+});
+
+test('WorkBuddy API keys renew within the refresh window and on forced authorization updates', async t => {
+    const upstream = fakeUpstream();
+    const f = await fixture(t, { upstream });
+    const file = path.join(f.authDirectory, 'wb.workbuddy.json');
+    const first = await f.call('/v1/chat/completions', { model: 'hy4flash-free', messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(first.status, 200);
+    await first.text();
+    assert.equal(upstream.calls.mint.length, 1);
+
+    // 剩余 10 小时：仍在 6 小时重铸窗口之外，刷新状态不重铸。
+    let saved = await readJSON(file);
+    saved.workbuddy_key.expires_ts = now() + 3600 * 10;
+    await writeJSON(file, saved);
+    let usage = await (await f.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
+    assert.equal(upstream.calls.mint.length, 1);
+    assert.equal(usage.workbuddy.keyExpiresAt, saved.workbuddy_key.expires_ts);
+
+    // 剩余 2 小时：进入重铸窗口，刷新状态即重铸并展示新的到期时间。
+    saved.workbuddy_key.expires_ts = now() + 7200;
+    await writeJSON(file, saved);
+    usage = await (await f.call('/admin/usage', { name: 'wb.workbuddy.json' })).json();
+    assert.equal(upstream.calls.mint.length, 2);
+    assert.ok(usage.workbuddy.keyExpiresAt > now() + 86000);
+    assert.equal((await readJSON(file)).workbuddy_key.key, 'ck_test_2');
+
+    // 强制更新授权：无论 Key 是否临近过期都刷新会话令牌并重铸 API Key。
+    const renewed = await f.call('/admin/renew', { name: 'wb.workbuddy.json', force: true });
+    assert.equal(renewed.status, 200);
+    assert.equal(upstream.calls.refresh.length, 1);
+    assert.equal(upstream.calls.mint.length, 3);
+    assert.equal((await readJSON(file)).workbuddy_key.key, 'ck_test_3');
+
+    // 检测授权发现 Key 已过期时同样自动重铸并写回文件。
+    saved = await readJSON(file);
+    saved.workbuddy_key.expires_ts = now() - 10;
+    await writeJSON(file, saved);
+    const checked = await f.call('/admin/workbuddy', { check: true, name: 'wb.workbuddy.json' });
+    assert.equal(checked.status, 200);
+    assert.equal(upstream.calls.mint.length, 4);
+    assert.equal((await readJSON(file)).workbuddy_key.key, 'ck_test_4');
+});
+
 test('expired WorkBuddy tokens fail with a login prompt and switched account can take over', async t => {
     const upstream = fakeUpstream({ refresh: () => Response.json({ code: 10001, msg: 'invalid or expired refresh_token' }, { status: 400 }) });
     const f = await fixture(t, { auth: rawAuth({ accessExp: now() - 10, refreshExp: now() - 5 }), upstream });
@@ -426,7 +492,7 @@ test('WorkBuddy accounts can be added, edited, checked and selected through admi
     assert.equal(editedRecord.tokens.access_token, auth.accessToken);
     assert.equal(editedRecord.workbuddy_key.key, 'ck_test_2');
 
-    // 授权检查只校验本地令牌，不重新铸造。
+    // 授权检查确认凭据可用；Key 仍有效时不重新铸造。
     const checked = await f.call('/admin/workbuddy', { check: true, name: 'night.workbuddy.json' });
     assert.equal(checked.status, 200);
     assert.equal((await checked.json()).model, 'hy4flash');

@@ -1482,7 +1482,20 @@ function renderAccounts(target, direct) {
                 } catch (error) { message(error.message, true); }
                 finally { check.disabled = busy; }
             });
-            actions.replaceChildren(refreshButton, edit, check, select);
+            const renewButton = element('button', '', '更新授权');
+            renewButton.disabled = busy;
+            renewButton.title = '刷新 WorkBuddy 会话令牌并重新创建 API Key';
+            renewButton.addEventListener('click', async () => {
+                renewButton.disabled = true;
+                message('正在更新 WorkBuddy 授权…');
+                try {
+                    await call('renew', { name: item.name, force: true });
+                    await refreshAccount(item.name);
+                    message('WorkBuddy 授权已更新。');
+                } catch (error) { message(error.message, true); }
+                finally { renewButton.disabled = busy; }
+            });
+            actions.replaceChildren(refreshButton, renewButton, edit, check, select);
             const info = cached?.workbuddy || item.workbuddy || {};
             const profile = info.profile || {};
             const workBuddyMetrics = element('div', 'metrics');

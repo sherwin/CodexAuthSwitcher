@@ -29,7 +29,7 @@ import { decodeConnectEnvelopes, decodeStreamCppRequest, encodeStreamCppResponse
 
 import { codeBuddyPrompt, codeBuddySettings, detectCodeBuddy, isCodeBuddy, runCodeBuddy, testCodeBuddy } from './codebuddy.mjs';
 import { isWorkBuddy, ensureWorkBuddyRecord, workBuddySettings, workBuddyUsage, workBuddyModelList,
-    workBuddyAccountStatus, workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
+    workBuddyProfile, workBuddyExpiry, normalizeWorkBuddyModel,
     normalizeWorkBuddyRecord, workBuddyFileName, isWorkBuddyDesktopInfo, workBuddyDesktopSummary,
     loadWorkBuddyAtRestKey, decryptWorkBuddyDesktopInfo, syncWorkBuddyDesktopAccount } from './workbuddy.mjs';
 import { proxyWorkBuddy, resolveWorkBuddyModel } from './workbuddy-proxy.mjs';
@@ -833,8 +833,10 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                             return null;
                         });
                         if (!isWorkBuddy(record)) throw new ProxyError('WorkBuddy 授权文件无效。', 'invalid_workbuddy_account', 404);
-                        const status = await workBuddyAccountStatus(record, fetchUpstream);
-                        sendJSON(response, 200, { ok: true, ...status });
+                        // 检测授权时同步维护凭据：会话令牌临期则刷新，ck_ Key 临期或过期则重铸并写回文件。
+                        const ensured = await ensureWorkBuddyRecord(file, record, fetchUpstream);
+                        sendJSON(response, 200, { ok: true, profile: workBuddyProfile(ensured),
+                            expiry: workBuddyExpiry(ensured), model: workBuddySettings(ensured).model });
                         return;
                     }
                     let previous = null;
@@ -1216,6 +1218,7 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
             pendingRequests.add(pendingRequest);
             let result;
             let capacityRetries = 0;
+            let workBuddyRenewed = false;
             const capacityRetry = normalizeCapacityRetrySettings(state.capacity_retry);
             for (let attempt = 0; normalizeSchedulingSettings(state.scheduling).keep_alive || attempt < 2 + capacityRetry.max_retries; attempt++) {
                 if (isWorkBuddy(record)) {
@@ -1236,6 +1239,26 @@ export async function createGateway(directory, { fetchUpstream = upstreamFetch()
                             code: error.code || 'workbuddy_failed', message: error.message || 'WorkBuddy request failed.' });
                         // 流式响应已开始写出后无法改道，直接按错误收尾。
                         if (response.headersSent) throw error;
+                        // 参考 Codex 的 401 刷新逻辑：API Key 失效或过期时立即用会话令牌重铸并重试一次当前账号。
+                        if (error.code === 'workbuddy_unauthorized' && !workBuddyRenewed) {
+                            workBuddyRenewed = true;
+                            triedAccounts.add(name);
+                            try {
+                                record = await credentials.get(file, { forceMint: true, failedKey: record.workbuddy_key?.key });
+                            } catch (renewError) {
+                                attemptErrors.push({ attempt: attemptCount, account: name, status: renewError.status || 401,
+                                    code: renewError.code || 'workbuddy_renew_failed',
+                                    message: renewError.message || 'WorkBuddy authorization renewal failed.' });
+                                if (await switchQueuedAccount({ allowKeepAlive: true })) {
+                                    statisticsAccount = usageAccount(name, record);
+                                    attempt = -1;
+                                    continue;
+                                }
+                                throw renewError;
+                            }
+                            attempt = -1;
+                            continue;
+                        }
                         const retryable = ['workbuddy_unauthorized', 'workbuddy_rate_limited', 'workbuddy_upstream_unavailable']
                             .includes(error.code);
                         if (retryable && await switchQueuedAccount({ allowKeepAlive: true })) {

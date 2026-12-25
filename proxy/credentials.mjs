@@ -77,13 +77,13 @@ export class Credentials {
         this.failures = new Map();
     }
 
-    async get(file, { force = false, failedToken } = {}) {
+    async get(file, { force = false, forceMint = false, failedToken, failedKey } = {}) {
         const initial = await readJSON(file);
         const session = identity(initial).filter(Boolean).join(':') || file;
         const hash = createHash('sha256').update(session).digest('hex');
         return locked(path.join(this.directory, 'locks', hash + '.mutex'), async () => {
             let record = await readJSON(file);
-            if (isWorkBuddy(record)) return ensureWorkBuddyRecord(file, record, this.fetch, { force, failedToken });
+            if (isWorkBuddy(record)) return ensureWorkBuddyRecord(file, record, this.fetch, { force, forceMint, failedToken, failedKey });
             if (isDeepSeek(record)) { deepSeekSettings(record); return record; }
             if (record.OPENAI_API_KEY) return record;
             let tokens = record.tokens || {};
